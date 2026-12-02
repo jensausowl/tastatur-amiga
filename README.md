@@ -1,0 +1,189 @@
+# Tastatur-Amiga
+
+**NanoMig auf dem Tang Nano 20K, eingebaut in eine HP-PS/2-Tastatur, im Stil des Amiga 500.**
+
+![Der Tastatur-Amiga](fotos/01_tastatur_aussen.jpg)
+
+> *English summary:* A NanoMig (FPGA Amiga) on a Sipeed Tang Nano 20K plus a Raspberry Pi Pico 2 W (FPGA-Companion firmware)
+> built into an old HP PS/2 keyboard. This repository adds a **PS/2 keyboard driver** (with LEDs and HP multimedia keys) and a
+> **web interface** (upload/insert/eject disk images from the browser) to the FPGA-Companion, plus **TangFlash**, a Linux GUI
+> to switch cores (Amiga, Atari ST, C64, VIC-20, C16/Plus4, Atari 2600). Documentation is in German.
+
+---
+
+## Was ist das?
+
+Ein FPGA-Amiga ([NanoMig](https://github.com/MiSTle-Dev/NanoMig)) und sein Begleit-Controller sitzen unsichtbar in einer alten HP-Tastatur.
+Hinten raus gehen nur HDMI, zwei Joystickports, die USB-Maus, microSD und Strom.
+
+Eigene Erweiterungen der [FPGA-Companion](https://github.com/MiSTle-Dev/FPGA-Companion)-Firmware:
+
+- **PS/2-Tastatur direkt am Pico**, mit Tastatur-LEDs (Power, Festplatte, Caps) und HP-Sondertasten (Reset, OSD, Diskwechsel, Lautstärke)
+- **Web-Oberfläche:** Disks im Browser hochladen, einlegen, auswerfen, Reset. Funktioniert mit allen Kernen.
+- **TangFlash:** Kernwechsel per Klick unter Linux, ROMs bleiben dabei im Flash erhalten
+
+| Innenleben | Web-Oberfläche |
+|---|---|
+| ![Innenleben](fotos/02_innenleben.jpg) | ![Web-Oberfläche](fotos/06_weboberflaeche.png) |
+
+---
+
+## Download
+
+Fertige Firmware, TangFlash-Installer und die PDF-Doku gibt es unter **[Releases](../../releases)**.
+
+| Datei | Für |
+|---|---|
+| `fpga_companion_pico2w_ps2-1.2.0_web-1.0.8.uf2` | **Pico 2 W:** PS/2-Tastatur + Web-Oberfläche (empfohlen) |
+| `fpga_companion_picow_ps2-1.2.0.uf2` | **Pico W:** PS/2-Tastatur, ohne Web-Oberfläche (zu wenig RAM) |
+| `tangflash_install.sh` | TangFlash für Linux Mint / Ubuntu |
+| `Tastatur-Amiga_Projektdokumentation.pdf` | komplette Doku mit Verdrahtungsplan |
+
+**Pico flashen:** BOOTSEL gedrückt halten, Pico per USB anstecken und die `.uf2`-Datei auf das Laufwerk `RP2350` (Pico 2 W) bzw. `RPI-RP2` (Pico W) ziehen.
+Ein Datenkabel nehmen, kein reines Ladekabel.
+
+---
+
+## Inhalt des Repositorys
+
+| Ordner | Inhalt |
+|---|---|
+| [`doku/`](doku) | Projektdokumentation (PDF, 14 Seiten) und interaktiver Verdrahtungsplan (HTML, im Browser öffnen, mit Abhakliste) |
+| [`fotos/`](fotos) | Aufbau und Screenshots |
+| [`firmware/`](firmware) | Quellcode (PS/2-Treiber, Webserver) und Gesamt-Patch für das FPGA-Companion |
+| [`tangflash/`](tangflash) | TangFlash: Programm und Installer |
+| [`hdf-tools/`](hdf-tools) | Python-Skripte, die HDF-Images für NanoMig vorbereiten |
+
+---
+
+## Hardware
+
+- Sipeed **Tang Nano 20K** mit NanoMig 500+ bzw. NanoMig 1200 (AGA)
+- Raspberry Pi **Pico 2 W** (oder Pico W, dann ohne Web-Oberfläche). Beide sind pin-kompatibel.
+- **BSS138**-Pegelwandler für PS/2 (5 V ↔ 3,3 V)
+- HP-PS/2-Tastatur, der Original-Controller bleibt drin
+- 2× DB9-Buchse, USB-A-Buchse, microSD-Verlängerung, HDMI
+- Schottky-Diode **1N5819** zwischen 5 V und Pico-VSYS, damit der Pico auch per USB am PC hängen darf, während das System läuft
+
+Alle Drähte (W1–W25, J1–J14) mit Pinpositionen stehen im [interaktiven Verdrahtungsplan](doku/Verdrahtungsplan_interaktiv.html) und in der PDF.
+
+| Signal | Pico-Pin |
+|---|---|
+| SPI zum Tang | GP16 / GP17 / GP18 / GP19 / GP22 |
+| PS/2 CLK / DATA (über BSS138) | GP10 / GP11 |
+| LED Power / HDD (von Tang Pin 15 / 17) | GP8 / GP9 |
+| USB-Maus (PIO-USB) | GP2 / GP3 |
+
+---
+
+## PS/2-Tastatur
+
+Die Scancodes (Set 2) werden in USB-HID umgesetzt. Deshalb funktioniert die Tastatur mit allen Kernen.
+
+| Tastatur-LED | Zeigt |
+|---|---|
+| Num | Power (dauerhaft an) |
+| Rollen | Festplattenzugriff |
+| Caps | Feststelltaste |
+
+| HP-Sondertaste (Scancode) | Funktion |
+|---|---|
+| E0 42 (runder Knopf), E0 37 / 3F / 5E | Reset |
+| E0 4B, E0 3A (WWW) | OSD-Menü (wie F12) |
+| E0 33 / 34 / 3B / 2B | Disk 1–4 in DF0 einlegen (sucht „Disk N“ im Dateinamen, TOSEC-Stil) |
+| E0 1C | OSD direkt in der Festplatten-Auswahl DH0: |
+| E0 23 / 21 / 32 | Stumm / Leiser / Lauter |
+
+Andere Tastaturen haben andere Sondertasten. Unbelegte Tasten meldet die Firmware im Telnet-Log („Taste ohne Belegung: E0 xx“).
+Die Tabelle `special_keys[]` in [`firmware/ps2kbd.c`](firmware/ps2kbd.c) lässt sich leicht anpassen.
+
+---
+
+## Web-Oberfläche (Pico 2 W)
+
+Im Browser **`http://<IP des Pico>/`** öffnen. Mit `http://` eingeben, sonst machen manche Browser `https://` daraus.
+
+- SD-Karte durchsuchen, Ordner anlegen, löschen, herunterladen
+- Hochladen per Drag & Drop, auch mehrere Dateien auf einmal
+- „Einlegen in …“ bietet nur Laufwerke an, die zur Dateiendung passen
+- Titel, Laufwerke und Endungen kommen vom geflashten Kern. Getestet mit NanoMig, MiSTeryNano (Atari ST), C64Nano und C16Nano.
+- Beim NanoMig erscheinen nur die im OSD aktiven Laufwerke, und die Liste passt sich in Echtzeit an
+
+**Alle vier Floppys beim NanoMig:** OSD (F12) → *Storage → Drives* auf 4 stellen → *Settings → Save settings* → Reset.
+
+Nach einem Kernwechsel ein paar Sekunden warten, bis der Pico wieder im WLAN ist.
+
+---
+
+## TangFlash: Kernwechsel per Klick
+
+```bash
+bash tangflash_install.sh
+```
+Der Installer richtet Python/Tk, openFPGALoader, Startmenü, Schreibtisch-Symbol und die USB-Rechte für den Tang ein.
+
+| Hauptfenster | ROMs |
+|---|---|
+| ![TangFlash](fotos/04_tangflash_hauptfenster.png) | ![TangFlash ROMs](fotos/05_tangflash_roms.png) |
+
+- **Reiter 1:** Computer wählen → „Neueste Version herunterladen“ (von GitHub) → „In den Tang flashen“
+- **Reiter 2:** ROMs einmalig an feste Adressen schreiben. Beim Kernwechsel bleiben sie erhalten.
+
+| Adresse | Inhalt |
+|---|---|
+| 0x000000 | Kern (max. 1 MB) |
+| 0x100000 / 0x140000 | Atari ST TOS / STE TOS |
+| 0x200000 / 0x20C000 | 1541 Dolphin DOS / CBM DOS (C64, VIC-20) |
+| 0x400000 | Kickstart 3.1 |
+| 0x700000 / 0x740000 / 0x780000 | Kickstart 1.3 bzw. 1.3-HDD-Boot / 1.3 / 3.2 |
+
+**Schutz vor Fehlbedienung:**
+- Kerne über 1 MB werden abgelehnt.
+- Byte-vertauschte Kickstarts werden automatisch korrigiert.
+- Falsche ROM-Größen und verschlüsselte Cloanto-ROMs werden gemeldet.
+
+**ROMs (Kickstart, TOS, 1541-DOS) sind nicht enthalten.**
+
+---
+
+## Firmware selbst bauen
+
+```bash
+git clone https://github.com/MiSTle-Dev/FPGA-Companion
+cd FPGA-Companion
+git checkout a300986414e5fbf1d25057611c35a82690996f05
+git apply /pfad/zu/fpga-companion_ps2kbd_web.patch
+cd src/rp2040 && mkdir build && cd build
+cmake -G Ninja -DBOARD=PICO2 ..      # Pico 2 W: PS/2 + Web    (Pico W: -DBOARD=PICO, ohne Web)
+ninja                                # -> fpga_companion.uf2
+```
+Für Pico-SDK, TinyUSB und PIO-USB gelten die Hinweise des FPGA-Companion.
+Wer die Web-Oberfläche anpassen will: `httpd_page.html` ändern, `python3 mkpage.py httpd_page.html` ausführen und neu bauen.
+
+---
+
+## HDF-Tools
+
+NanoMig erkennt Festplatten-Images nur mit **RDB in Block 0**. Die Skripte brauchen nur Python 3, die Quelldatei bleibt unverändert.
+
+```bash
+python3 hdf_add_rdb.py System.hdf System_rdb.hdf      # Image ohne RDB (WinUAE-Hardfile) -> RDB davor setzen
+python3 img_to_hdf.py  AGS.img AGS.hdf                # RDB liegt in Block 1..15 -> nach Block 0 schieben
+```
+
+---
+
+## Dank
+
+- [NanoMig](https://github.com/MiSTle-Dev/NanoMig), [FPGA-Companion](https://github.com/MiSTle-Dev/FPGA-Companion)
+  und die weiteren Kerne von [MiSTle-Dev](https://github.com/MiSTle-Dev). Ohne deren Arbeit gäbe es dieses Projekt nicht.
+- Sipeed (Tang Nano 20K), [amitools](https://github.com/cnvogelg/amitools), HST Imager, [openFPGALoader](https://github.com/trabucayre/openFPGALoader)
+- **FrankyByte** (YouTube) für die Idee
+
+Firmware-Erweiterungen, Skripte und Doku entstanden zusammen mit Claude (Anthropic).
+
+## Lizenz
+
+Apache License 2.0, wie das FPGA-Companion.
+
+*Jens aus OWL*

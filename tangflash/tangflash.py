@@ -1,0 +1,806 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+TangFlash - Kern-Umschalter für den Tang Nano 20K (Linux Mint)
+
+Ein Klick auf einen Computer (Amiga, Atari, C64 ...) lädt den passenden
+Kern von GitHub und flasht ihn mit openFPGALoader in den Tang Nano 20K.
+Die ROMs (Kickstart, TOS, 1541-DOS) liegen an eigenen Adressen im Flash
+und müssen nur einmal geschrieben werden (Reiter "ROMs").
+
+Benötigt:  python3, python3-tk, openFPGALoader
+Start:     python3 tangflash.py
+
+Version 1.0.1
+
+Changelog:
+  1.0.1  "openFPGALoader installieren" bricht bei defekten Fremd-Paketquellen nicht mehr ab
+  1.0.0  Erste Version: 7 Kerne, Download von GitHub (auch aus ZIP),
+         eigene Datei, ROM-Slots mit Größen-/Kickstart-Prüfung und
+         automatischem Byteswap, USB-Erkennung, udev-Regel per Knopfdruck
+"""
+
+import datetime
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+VERSION = "1.0.1"
+
+# ---------------------------------------------------------------- Pfade
+HOME = os.path.expanduser("~")
+CFG_DIR = os.path.join(HOME, ".config", "tangflash")
+CFG_FILE = os.path.join(CFG_DIR, "config.json")
+DL_DIR = os.path.join(HOME, "TangFlash")
+
+# USB-Kennung des eingebauten Programmers (BL616, meldet sich als FT2232)
+TANG_VID, TANG_PID = "0403", "6010"
+
+UDEV_RULE = ('SUBSYSTEM=="usb", ATTRS{idVendor}=="0403", '
+             'ATTRS{idProduct}=="6010", MODE="0666", GROUP="plugdev"\n')
+
+# ---------------------------------------------------------------- Kerne
+# include: Regex, das im Dateinamen vorkommen muss (klein geschrieben)
+CORES = [
+    dict(id="amiga500", name="Amiga 500", sub="NanoMig 500+ (OCS/ECS)",
+         repo="MiSTle-Dev/NanoMig", include=r"500", color="#d33c3c",
+         roms="Kickstart im Reiter ROMs (z. B. 3.1 an 0x400000)"),
+    dict(id="amiga1200", name="Amiga 1200", sub="NanoMig 1200 (AGA)",
+         repo="MiSTle-Dev/NanoMig", include=r"1200", color="#b02020",
+         roms="A1200-Kickstart 3.1 an 0x400000 (Reiter ROMs)"),
+    dict(id="atarist", name="Atari ST/STE", sub="MiSTeryNano",
+         repo="MiSTle-Dev/MiSTeryNano", include=r"atarist", color="#2a6fd6",
+         roms="TOS an 0x100000 / 0x140000 (Reiter ROMs)"),
+    dict(id="c64", name="Commodore 64", sub="C64Nano",
+         repo="MiSTle-Dev/C64Nano", include=r"c64", color="#6b5bd6",
+         roms="1541-DOS an 0x200000 und 0x20C000 (Reiter ROMs)"),
+    dict(id="vic20", name="VIC-20", sub="VIC20Nano",
+         repo="MiSTle-Dev/VIC20Nano", include=r"vic20", color="#8a6d3b",
+         roms="1541-DOS an 0x200000 und 0x20C000 (Reiter ROMs)"),
+    dict(id="c16", name="C16 / Plus/4", sub="C16Nano",
+         repo="MiSTle-Dev/C16Nano", include=r"c16|plus4|plus_4", color="#3b8a5a",
+         roms="1541-DOS aus dem Flash (Reiter ROMs)"),
+    dict(id="a2600", name="Atari 2600", sub="A2600Nano",
+         repo="MiSTle-Dev/A2600Nano", include=r"2600", color="#c77a1c",
+         roms="keine ROMs nötig"),
+]
+
+# Dateien anderer Boards bzw. keine Bitstreams -> nie anbieten
+EXCLUDE = re.compile(r"(25k|60k|138k|128k|9k|tp20k|primer|mega|console|lcd|"
+                     r"_tm\d|_tc\d|_tp\d|companion|bl616|\.uf2|rp2040|esp32|"
+                     r"kick|tos\d|dos|firmware|src|source)")
+
+# ---------------------------------------------------------------- ROM-Slots
+# (id, Beschriftung, Adresse, erlaubte Größen, Prüfart)
+ROMS = [
+    ("tos_st",   "Atari ST: TOS 1.04",                   0x100000, [196608, 262144], "tos"),
+    ("tos_ste",  "Atari STE: TOS 1.62",                  0x140000, [262144], "tos"),
+    ("tos_st2",  "Atari ST: 2. TOS, z. B. 2.06 (optional)",  0x180000, [262144], "tos"),
+    ("tos_ste2", "Atari STE: 2. TOS, z. B. 2.06 (optional)", 0x1C0000, [262144], "tos"),
+    ("dos_dol",  "C64/VIC-20/C16: 1541 Dolphin DOS 2",   0x200000, [32768], "raw"),
+    ("dos_cbm",  "C64/VIC-20/C16: 1541 CBM DOS 2.6",     0x20C000, [16384], "raw"),
+    ("dos_spd",  "1541 SpeedDOS Plus (optional)",        0x214000, [16384], "raw"),
+    ("dos_jif",  "1541 JiffyDOS (optional)",             0x21C000, [16384], "raw"),
+    ("kick31",   "Amiga: Kickstart 3.1 (A500 oder A1200)", 0x400000, [524288], "kick"),
+    ("kick13",   "Amiga: Kickstart 1.3 oder 1.3-HDD-Boot (512 KB)", 0x700000, [262144, 524288], "kick"),
+    ("kick13b",  "Amiga: Kickstart 1.3, 2. Kopie (nur bei 256 KB)", 0x740000, [262144], "kick"),
+    ("kick32",   "Amiga: Kickstart 3.2 (optional)",      0x780000, [524288], "kick"),
+]
+
+
+# ================================================================ Hilfen
+def load_cfg():
+    try:
+        with open(CFG_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_cfg(cfg):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    tmp = CFG_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, CFG_FILE)
+
+
+def find_loader():
+    """openFPGALoader suchen (PATH, ~/.local/bin, /usr/local/bin)."""
+    p = shutil.which("openFPGALoader")
+    if p:
+        return p
+    for c in (os.path.join(HOME, ".local/bin/openFPGALoader"),
+              "/usr/local/bin/openFPGALoader", "/usr/bin/openFPGALoader"):
+        if os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def tang_usb():
+    """Liefert (gefunden, beschreibbar) für den Tang-Programmer."""
+    base = "/sys/bus/usb/devices"
+    try:
+        for d in os.listdir(base):
+            p = os.path.join(base, d)
+            try:
+                with open(os.path.join(p, "idVendor")) as f:
+                    vid = f.read().strip()
+                with open(os.path.join(p, "idProduct")) as f:
+                    pid = f.read().strip()
+            except OSError:
+                continue
+            if vid == TANG_VID and pid == TANG_PID:
+                with open(os.path.join(p, "busnum")) as f:
+                    bus = int(f.read())
+                with open(os.path.join(p, "devnum")) as f:
+                    dev = int(f.read())
+                node = "/dev/bus/usb/%03d/%03d" % (bus, dev)
+                return True, os.access(node, os.W_OK)
+    except OSError:
+        pass
+    return False, False
+
+
+def human(n):
+    return "%d KB" % (n // 1024) if n < 1048576 else "%.1f MB" % (n / 1048576)
+
+
+def http_json(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "TangFlash/" + VERSION,
+        "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def http_download(url, dst, progress):
+    req = urllib.request.Request(url, headers={"User-Agent": "TangFlash/" + VERSION})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        tmp = dst + ".part"
+        with open(tmp, "wb") as o:
+            while True:
+                b = r.read(65536)
+                if not b:
+                    break
+                o.write(b)
+                done += len(b)
+                if total:
+                    progress(done * 100.0 / total)
+    os.replace(tmp, dst)
+
+
+def is_bitstream_name(name, core):
+    n = name.lower()
+    if not (n.endswith(".fs") or n.endswith(".bin")):
+        return False
+    if EXCLUDE.search(n):
+        return False
+    return re.search(core["include"], n) is not None
+
+
+def check_core_file(path):
+    """Prüft, ob die Datei als Kern taugt. Liefert Fehlertext oder None."""
+    if not os.path.isfile(path):
+        return "Datei nicht gefunden."
+    size = os.path.getsize(path)
+    low = path.lower()
+    if low.endswith(".fs"):
+        # .fs = Text mit langen Zeilen aus 0 und 1
+        with open(path, "rb") as f:
+            data = f.read(300000)
+        for line in data.split(b"\n"):
+            line = line.strip()
+            if len(line) > 100 and not line.strip(b"01"):
+                return None
+        return "Das ist keine gültige .fs-Datei (Gowin-Bitstream)."
+    if low.endswith(".bin"):
+        # Ein Kern darf nicht über 0x100000 hinausreichen, sonst wären
+        # TOS/DOS/Kickstart dahinter weg
+        if size < 200 * 1024:
+            return "Datei zu klein für einen Kern (%s) - ist das ein ROM?" % human(size)
+        if size > 0x100000:
+            return ("Datei zu groß (%s). Ein Kern ist höchstens 1 MB groß, sonst "
+                    "würden die ROMs im Flash überschrieben." % human(size))
+        return None
+    return "Nur .fs oder .bin werden als Kern akzeptiert."
+
+
+def check_rom(path, sizes, kind):
+    """Prüft ein ROM. Liefert (Fehler, Hinweis, Pfad-zum-Flashen)."""
+    if not os.path.isfile(path):
+        return "Datei nicht gefunden.", None, None
+    size = os.path.getsize(path)
+    if size not in sizes:
+        hint = ""
+        if kind == "kick" and size == 1048576:
+            hint = ("\n\nEin 1-MB-Kickstart ist meist ein A1200-ROM mit doppelten "
+                    "Hälften oder ein falsch zusammengesetztes Paar (Hi/Lo).")
+        return ("Falsche Größe: %s.\nErlaubt: %s.%s" %
+                (human(size), " oder ".join(human(s) for s in sizes), hint)), None, None
+    if kind != "kick":
+        return None, None, path
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:11] == b"AMIROMTYPE1":
+        return ("Das ist ein verschlüsseltes Cloanto-ROM (AMIROMTYPE1). Bitte die "
+                "unverschlüsselte Fassung verwenden."), None, None
+    ok = data[0:2] in (b"\x11\x11", b"\x11\x14") and data[2:4] == b"\x4e\xf9"
+    swapped = data[0:2] in (b"\x11\x11", b"\x14\x11") and data[2:4] == b"\xf9\x4e"
+    if ok:
+        return None, None, path
+    if swapped:
+        # Byte-Paare tauschen (wie dd conv=swab) und Kopie flashen
+        sw = bytearray(len(data))
+        sw[0::2] = data[1::2]
+        sw[1::2] = data[0::2]
+        tmp = os.path.join(tempfile.gettempdir(), "tangflash_swab.rom")
+        with open(tmp, "wb") as o:
+            o.write(sw)
+        return None, "Das ROM war byte-vertauscht und wird automatisch korrigiert.", tmp
+    return ("Kein gültiger Kickstart (Kennung fehlt am Anfang: %s)." % data[:4].hex()), None, None
+
+
+# ================================================================ Oberfläche
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("TangFlash %s - Tang Nano 20K Kern-Umschalter" % VERSION)
+        self.geometry("980x720")
+        self.minsize(900, 640)
+        self.cfg = load_cfg()
+        self.cfg.setdefault("cores", {})
+        self.cfg.setdefault("roms", {})
+        self.q = queue.Queue()          # Meldungen aus den Arbeits-Threads
+        self.busy = False
+        self.sel = CORES[0]["id"]
+        self.tiles = {}
+        self.rom_vars = {}
+
+        st = ttk.Style(self)
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        st.configure("Big.TButton", font=("Sans", 13, "bold"), padding=10)
+        st.configure("Flash.TButton", font=("Sans", 15, "bold"), padding=14,
+                     foreground="white", background="#2e8b3a")
+        st.map("Flash.TButton", background=[("disabled", "#b5b5b5"), ("active", "#38a845")],
+               foreground=[("disabled", "#f2f2f2")])
+        st.configure("Head.TLabel", font=("Sans", 15, "bold"))
+
+        self._build()
+        self.after(100, self._poll_queue)
+        self.after(200, self._poll_status)
+
+    # ------------------------------------------------------------ Aufbau
+    def _build(self):
+        # Statuszeile oben
+        top = ttk.Frame(self, padding=(10, 8))
+        top.pack(fill="x")
+        self.lbl_usb = tk.Label(top, text="", font=("Sans", 11, "bold"), padx=10, pady=4)
+        self.lbl_usb.pack(side="left")
+        self.lbl_loader = tk.Label(top, text="", font=("Sans", 10), padx=10)
+        self.lbl_loader.pack(side="left")
+        self.btn_fix = ttk.Button(top, text="Problem beheben", command=self._fix_dialog)
+        self.btn_fix.pack(side="right")
+        self.lbl_current = ttk.Label(self, text="", padding=(12, 0), font=("Sans", 10, "italic"))
+        self.lbl_current.pack(fill="x")
+
+        nb = ttk.Notebook(self)
+        nb.pack(fill="both", expand=True, padx=8, pady=6)
+        self.nb = nb
+
+        # --- Reiter 1: Kerne
+        f1 = ttk.Frame(nb, padding=8)
+        nb.add(f1, text="  1. Computer wählen und flashen  ")
+        grid = ttk.Frame(f1)
+        grid.pack(side="left", fill="y")
+        for i, c in enumerate(CORES):
+            t = tk.Frame(grid, bg=c["color"], cursor="hand2", width=210, height=74)
+            t.grid(row=i // 2, column=i % 2, padx=5, pady=5)
+            t.grid_propagate(False)
+            l1 = tk.Label(t, text=c["name"], bg=c["color"], fg="white",
+                          font=("Sans", 14, "bold"), anchor="w")
+            l1.place(x=10, y=8)
+            l2 = tk.Label(t, text=c["sub"], bg=c["color"], fg="#f0f0f0",
+                          font=("Sans", 9), anchor="w")
+            l2.place(x=10, y=40)
+            for w in (t, l1, l2):
+                w.bind("<Button-1>", lambda e, cid=c["id"]: self._select(cid))
+            self.tiles[c["id"]] = t
+
+        right = ttk.Frame(f1, padding=(16, 4))
+        right.pack(side="left", fill="both", expand=True)
+        self.lbl_name = ttk.Label(right, text="", style="Head.TLabel")
+        self.lbl_name.pack(anchor="w")
+        self.lbl_file = ttk.Label(right, text="", wraplength=430, justify="left")
+        self.lbl_file.pack(anchor="w", pady=(6, 2))
+        self.lbl_roms = ttk.Label(right, text="", wraplength=430, justify="left",
+                                  foreground="#555")
+        self.lbl_roms.pack(anchor="w", pady=(0, 10))
+
+        ttk.Label(right, text="Schritt A - Kern besorgen:").pack(anchor="w")
+        rowa = ttk.Frame(right)
+        rowa.pack(anchor="w", pady=4, fill="x")
+        self.btn_dl = ttk.Button(rowa, text="Neueste Version herunterladen",
+                                 style="Big.TButton", command=self._download)
+        self.btn_dl.pack(side="left")
+        self.btn_own = ttk.Button(rowa, text="Eigene Datei …", command=self._own_file)
+        self.btn_own.pack(side="left", padx=8)
+
+        ttk.Label(right, text="Schritt B - in den Tang schreiben:").pack(anchor="w", pady=(14, 0))
+        self.btn_flash = ttk.Button(right, text="▶  IN DEN TANG FLASHEN",
+                                    style="Flash.TButton", command=self._flash_core)
+        self.btn_flash.pack(anchor="w", pady=4, fill="x")
+
+        ttk.Label(right, text="Die Pico-Firmware bleibt immer gleich, sie wird nicht angefasst.\n"
+                  "ROMs (Kickstart, TOS, DOS) bleiben beim Wechsel erhalten.",
+                  foreground="#555").pack(anchor="w", pady=(10, 0))
+
+        # --- Reiter 2: ROMs
+        f2 = ttk.Frame(nb, padding=8)
+        nb.add(f2, text="  2. ROMs (nur einmal nötig)  ")
+        ttk.Label(f2, text="Jedes ROM hat einen festen Platz im Flash. Einmal schreiben genügt - "
+                  "das Umschalten der Kerne lässt die ROMs in Ruhe.",
+                  wraplength=900).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        for i, (rid, label, addr, sizes, kind) in enumerate(ROMS, start=1):
+            v = tk.StringVar(value=self.cfg["roms"].get(rid, ""))
+            self.rom_vars[rid] = v
+            ttk.Label(f2, text=label, width=44).grid(row=i, column=0, sticky="w", pady=2)
+            ttk.Label(f2, text="0x%06X" % addr, font=("Monospace", 10)).grid(row=i, column=1, padx=6)
+            ent = ttk.Entry(f2, textvariable=v, width=42)
+            ent.grid(row=i, column=2, padx=4, sticky="we")
+            b = ttk.Frame(f2)
+            b.grid(row=i, column=3, sticky="w")
+            ttk.Button(b, text="Wählen …", width=9,
+                       command=lambda r=rid: self._pick_rom(r)).pack(side="left")
+            ttk.Button(b, text="Flashen", width=8,
+                       command=lambda r=rid: self._flash_rom(r)).pack(side="left", padx=4)
+        f2.columnconfigure(2, weight=1)
+
+        # --- Protokoll unten
+        bot = ttk.Frame(self, padding=(8, 0, 8, 8))
+        bot.pack(fill="both")
+        self.prog = ttk.Progressbar(bot, mode="determinate", maximum=100)
+        self.prog.pack(fill="x")
+        self.lbl_step = ttk.Label(bot, text="Bereit.", font=("Sans", 10, "bold"))
+        self.lbl_step.pack(anchor="w", pady=2)
+        self.log = tk.Text(bot, height=9, bg="#111", fg="#cfc", font=("Monospace", 9),
+                           state="disabled", wrap="word")
+        self.log.pack(fill="both", expand=True)
+
+        self._select(self.sel)
+
+    # ------------------------------------------------------------ Status
+    def _poll_status(self):
+        found, writable = tang_usb()
+        if found and writable:
+            self.lbl_usb.config(text="● Tang verbunden", bg="#2e8b3a", fg="white")
+        elif found:
+            self.lbl_usb.config(text="● Tang gefunden, aber keine USB-Rechte", bg="#d98c00", fg="white")
+        else:
+            self.lbl_usb.config(text="● Kein Tang am USB", bg="#c0392b", fg="white")
+        self.usb_ok = found
+        loader = find_loader()
+        self.loader = loader
+        self.lbl_loader.config(text=("openFPGALoader: " + loader) if loader
+                               else "openFPGALoader fehlt!", fg="#333" if loader else "#c0392b")
+        cur = self.cfg.get("current")
+        if cur:
+            self.lbl_current.config(text="Zuletzt mit TangFlash geflasht: %s (%s)" %
+                                    (cur.get("name"), cur.get("when")))
+        self.after(1500, self._poll_status)
+
+    def _select(self, cid):
+        self.sel = cid
+        for k, t in self.tiles.items():
+            t.config(highlightthickness=4 if k == cid else 0,
+                     highlightbackground="#000", highlightcolor="#000")
+        c = self._core()
+        self.lbl_name.config(text="%s  -  %s" % (c["name"], c["sub"]))
+        self.lbl_roms.config(text="ROMs: " + c["roms"])
+        self._refresh_file()
+
+    def _core(self):
+        return next(c for c in CORES if c["id"] == self.sel)
+
+    def _refresh_file(self):
+        info = self.cfg["cores"].get(self.sel)
+        if info and os.path.isfile(info.get("path", "")):
+            self.lbl_file.config(text="Bereit: %s\nVersion: %s" %
+                                 (os.path.basename(info["path"]), info.get("tag", "eigene Datei")),
+                                 foreground="#1d6b28")
+        else:
+            self.lbl_file.config(text="Noch keine Kern-Datei. Erst Schritt A ausführen.",
+                                 foreground="#b03a2e")
+        self._update_buttons()
+
+    def _update_buttons(self):
+        st = "disabled" if self.busy else "normal"
+        for b in (self.btn_dl, self.btn_own, self.btn_fix):
+            b.config(state=st)
+        info = self.cfg["cores"].get(self.sel)
+        ready = info and os.path.isfile(info.get("path", ""))
+        self.btn_flash.config(state="normal" if (ready and not self.busy) else "disabled")
+
+    # ------------------------------------------------------------ Log
+    def _log(self, text):
+        self.log.config(state="normal")
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
+        self.log.config(state="disabled")
+
+    def _poll_queue(self):
+        try:
+            while True:
+                kind, val = self.q.get_nowait()
+                if kind == "log":
+                    self._log(val)
+                elif kind == "prog":
+                    self.prog["value"] = val
+                elif kind == "step":
+                    self.lbl_step.config(text=val)
+                elif kind == "done":
+                    self.busy = False
+                    self._update_buttons()
+                    self._refresh_file()
+                    ok, msg = val
+                    (messagebox.showinfo if ok else messagebox.showerror)(
+                        "Fertig" if ok else "Fehler", msg)
+                elif kind == "choose":
+                    names, holder, ev = val
+                    holder.append(self._choose_dialog(names))
+                    ev.set()
+        except queue.Empty:
+            pass
+        self.after(80, self._poll_queue)
+
+    def _start(self, target, *args):
+        self.busy = True
+        self._update_buttons()
+        self.prog["value"] = 0
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+    def _ask_choice(self, names):
+        """Aus dem Arbeits-Thread: Auswahldialog im GUI-Thread öffnen."""
+        holder, ev = [], threading.Event()
+        self.q.put(("choose", (names, holder, ev)))
+        ev.wait()
+        return holder[0]
+
+    def _choose_dialog(self, names):
+        d = tk.Toplevel(self)
+        d.title("Datei auswählen")
+        d.transient(self)
+        d.grab_set()
+        ttk.Label(d, text="Es gibt mehrere passende Dateien.\nBitte die richtige für den "
+                  "Tang Nano 20K wählen:", padding=10).pack()
+        lb = tk.Listbox(d, width=70, height=min(12, len(names)), font=("Monospace", 10))
+        for n in names:
+            lb.insert("end", n)
+        lb.selection_set(0)
+        lb.pack(padx=10)
+        res = [None]
+
+        def ok():
+            s = lb.curselection()
+            res[0] = names[s[0]] if s else None
+            d.destroy()
+        ttk.Button(d, text="Übernehmen", command=ok).pack(pady=8)
+        lb.bind("<Double-Button-1>", lambda e: ok())
+        d.wait_window()
+        return res[0]
+
+    # ------------------------------------------------------------ Download
+    def _download(self):
+        self._start(self._download_worker, self._core())
+
+    def _download_worker(self, core):
+        q = self.q
+        try:
+            q.put(("step", "Frage GitHub nach der neuesten Version …"))
+            rel = http_json("https://api.github.com/repos/%s/releases/latest" % core["repo"])
+            tag = rel.get("tag_name", "?")
+            assets = rel.get("assets", [])
+            q.put(("log", "%s: Release %s mit %d Dateien" % (core["repo"], tag, len(assets))))
+            cands = [a for a in assets if is_bitstream_name(a["name"], core)]
+            zips = [a for a in assets if a["name"].lower().endswith(".zip")
+                    and not EXCLUDE.search(a["name"].lower())]
+            target_dir = os.path.join(DL_DIR, core["id"], tag)
+            os.makedirs(target_dir, exist_ok=True)
+
+            if not cands and zips:
+                # Kern steckt in einem ZIP
+                if len(zips) == 1:
+                    z = zips[0]
+                else:
+                    zname = self._ask_choice([x["name"] for x in zips])
+                    z = next((a for a in zips if a["name"] == zname), None)
+                if not z:
+                    raise RuntimeError("Abgebrochen.")
+                zp = os.path.join(target_dir, z["name"])
+                q.put(("step", "Lade %s …" % z["name"]))
+                http_download(z["browser_download_url"], zp, lambda p: q.put(("prog", p)))
+                with zipfile.ZipFile(zp) as zf:
+                    inner = [n for n in zf.namelist() if is_bitstream_name(os.path.basename(n), core)]
+                    if not inner:
+                        inner = [n for n in zf.namelist() if n.lower().endswith(".fs")
+                                 and not EXCLUDE.search(n.lower())]
+                    if not inner:
+                        raise RuntimeError("Im ZIP ist keine passende .fs/.bin-Datei.")
+                    pick = inner[0] if len(inner) == 1 else self._ask_choice(inner)
+                    if not pick:
+                        raise RuntimeError("Abgebrochen.")
+                    dst = os.path.join(target_dir, os.path.basename(pick))
+                    with zf.open(pick) as src, open(dst, "wb") as o:
+                        shutil.copyfileobj(src, o)
+            else:
+                if not cands:
+                    # nichts erkannt: alle .fs/.bin zur Auswahl stellen
+                    cands = [a for a in assets if a["name"].lower().endswith((".fs", ".bin"))]
+                    if not cands:
+                        raise RuntimeError("Im neuesten Release ist keine .fs/.bin-Datei.\n"
+                                           "Bitte die Datei selbst laden und 'Eigene Datei' nutzen.")
+                names = [a["name"] for a in cands]
+                pick = names[0] if len(names) == 1 else self._ask_choice(names)
+                if not pick:
+                    raise RuntimeError("Abgebrochen.")
+                a = next(x for x in cands if x["name"] == pick)
+                dst = os.path.join(target_dir, a["name"])
+                q.put(("step", "Lade %s …" % a["name"]))
+                http_download(a["browser_download_url"], dst, lambda p: q.put(("prog", p)))
+
+            err = check_core_file(dst)
+            if err:
+                raise RuntimeError(err)
+            self.cfg["cores"][core["id"]] = {"path": dst, "tag": tag}
+            save_cfg(self.cfg)
+            q.put(("log", "Gespeichert: " + dst))
+            q.put(("step", "Download fertig."))
+            q.put(("prog", 100))
+            q.put(("done", (True, "%s %s ist heruntergeladen.\nJetzt Schritt B: "
+                            "IN DEN TANG FLASHEN." % (core["name"], tag))))
+        except urllib.error.HTTPError as e:
+            msg = "GitHub-Fehler %d." % e.code
+            if e.code == 403:
+                msg += "\nZu viele Anfragen - bitte in einer Stunde nochmal versuchen."
+            elif e.code == 404:
+                msg += "\nRepository oder Release nicht gefunden (%s)." % core["repo"]
+            q.put(("step", "Download fehlgeschlagen."))
+            q.put(("done", (False, msg)))
+        except urllib.error.URLError as e:
+            q.put(("step", "Download fehlgeschlagen."))
+            q.put(("done", (False, "Keine Internetverbindung?\n%s" % e.reason)))
+        except Exception as e:
+            q.put(("step", "Download fehlgeschlagen."))
+            q.put(("done", (False, str(e))))
+
+    def _own_file(self):
+        c = self._core()
+        p = filedialog.askopenfilename(
+            title="Kern-Datei für %s wählen" % c["name"], initialdir=os.path.join(HOME, "Downloads"),
+            filetypes=[("Tang-Bitstream", "*.fs *.bin"), ("Alle Dateien", "*")])
+        if not p:
+            return
+        err = check_core_file(p)
+        if err:
+            messagebox.showerror("Ungeeignete Datei", err)
+            return
+        self.cfg["cores"][c["id"]] = {"path": p, "tag": "eigene Datei"}
+        save_cfg(self.cfg)
+        self._refresh_file()
+
+    # ------------------------------------------------------------ Flashen
+    def _preflight(self):
+        if not self.loader:
+            messagebox.showerror("openFPGALoader fehlt",
+                                 "openFPGALoader ist nicht installiert.\n"
+                                 "Oben rechts auf 'Problem beheben' klicken.")
+            return False
+        found, writable = tang_usb()
+        if not found:
+            messagebox.showerror("Kein Tang gefunden",
+                                 "Der Tang Nano 20K ist nicht am USB.\n\n"
+                                 "• USB-C-Kabel am Tang einstecken (Datenkabel, kein Ladekabel!)\n"
+                                 "• Die Status-Anzeige oben muss grün werden.")
+            return False
+        if not writable:
+            messagebox.showerror("Keine USB-Rechte",
+                                 "Der Tang ist da, aber Linux erlaubt den Zugriff nicht.\n"
+                                 "Oben rechts auf 'Problem beheben' → 'USB-Rechte einrichten'.")
+            return False
+        return True
+
+    def _flash_core(self):
+        c = self._core()
+        info = self.cfg["cores"].get(c["id"])
+        if not info or not self._preflight():
+            return
+        path = info["path"]
+        err = check_core_file(path)
+        if err:
+            messagebox.showerror("Ungeeignete Datei", err)
+            return
+        if not messagebox.askyesno(
+                "Flashen bestätigen",
+                "Jetzt %s in den Tang schreiben?\n\nDatei: %s\n\n"
+                "Dauert ca. 1 Minute. Währenddessen das USB-Kabel NICHT abziehen."
+                % (c["name"], os.path.basename(path))):
+            return
+        if path.lower().endswith(".fs"):
+            cmd = [self.loader, "-b", "tangnano20k", "-f", path]
+        else:
+            cmd = [self.loader, "-b", "tangnano20k", "--external-flash", "-o", "0x000000", path]
+        self._start(self._run_worker, cmd, "Kern %s" % c["name"], c)
+
+    def _pick_rom(self, rid):
+        p = filedialog.askopenfilename(title="ROM-Datei wählen",
+                                       initialdir=os.path.join(HOME, "Downloads"))
+        if p:
+            self.rom_vars[rid].set(p)
+            self.cfg["roms"][rid] = p
+            save_cfg(self.cfg)
+
+    def _flash_rom(self, rid):
+        if self.busy:
+            return
+        slot = next(r for r in ROMS if r[0] == rid)
+        _, label, addr, sizes, kind = slot
+        path = self.rom_vars[rid].get().strip()
+        if not path:
+            messagebox.showinfo("Keine Datei", "Bitte zuerst mit 'Wählen …' die ROM-Datei aussuchen.")
+            return
+        err, hint, fpath = check_rom(path, sizes, kind)
+        if err:
+            messagebox.showerror("ROM ungeeignet", err)
+            return
+        if not self._preflight():
+            return
+        txt = "%s\nan Adresse 0x%06X schreiben?\n\nDatei: %s" % (label, addr, os.path.basename(path))
+        if hint:
+            txt += "\n\nHinweis: " + hint
+        if rid == "kick13" and os.path.getsize(path) == 524288:
+            txt += "\n\n512-KB-HDD-Boot-ROM: belegt auch 0x740000 - dort dann nichts anderes flashen."
+        if not messagebox.askyesno("ROM flashen", txt):
+            return
+        self.cfg["roms"][rid] = path
+        save_cfg(self.cfg)
+        cmd = [self.loader, "-b", "tangnano20k", "--external-flash", "-o", "0x%06X" % addr, fpath]
+        self._start(self._run_worker, cmd, label, None)
+
+    def _run_worker(self, cmd, what, core):
+        q = self.q
+        q.put(("log", "$ " + " ".join(cmd)))
+        q.put(("step", "Schreibe %s … bitte warten, USB nicht abziehen!" % what))
+        try:
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except OSError as e:
+            q.put(("done", (False, "openFPGALoader ließ sich nicht starten:\n%s" % e)))
+            return
+        buf = b""
+        last_line = ""
+        lines = []
+        while True:
+            ch = p.stdout.read(1)
+            if not ch:
+                break
+            if ch in (b"\r", b"\n"):
+                line = buf.decode("utf-8", "replace").strip()
+                buf = b""
+                if not line:
+                    continue
+                m = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%", line)
+                if m:
+                    q.put(("prog", float(m.group(1))))
+                    if ch == b"\r":
+                        continue          # Fortschrittszeile nicht ins Protokoll
+                if line != last_line:
+                    q.put(("log", line))
+                    lines.append(line)
+                    last_line = line
+            else:
+                buf += ch
+        rc = p.wait()
+        out = "\n".join(lines).lower()
+        if rc == 0:
+            q.put(("prog", 100))
+            q.put(("step", "Fertig: %s" % what))
+            if core:
+                self.cfg["current"] = {"id": core["id"], "name": core["name"],
+                                       "when": datetime.datetime.now().strftime("%d.%m.%Y %H:%M")}
+                save_cfg(self.cfg)
+                q.put(("done", (True, "%s ist im Tang!\n\nDer Tang startet von selbst neu. "
+                                "Kommt kein Bild: USB-Kabel des Tang kurz ab- und "
+                                "wieder anstecken." % core["name"])))
+            else:
+                q.put(("done", (True, "%s wurde geschrieben." % what)))
+        else:
+            hint = ""
+            if "unable to open ftdi" in out or "libusb" in out or "permission" in out:
+                hint = "\n\nUSB-Rechte fehlen → 'Problem beheben' → 'USB-Rechte einrichten'."
+            elif "not supported" in out or "unknown board" in out:
+                hint = "\n\nopenFPGALoader ist zu alt. → 'Problem beheben' → 'openFPGALoader installieren'."
+            q.put(("step", "Fehler beim Schreiben."))
+            q.put(("done", (False, "Schreiben fehlgeschlagen (Code %d).%s\n\nDetails im "
+                            "Protokoll unten." % (rc, hint))))
+
+    # ------------------------------------------------------------ Reparatur
+    def _fix_dialog(self):
+        d = tk.Toplevel(self)
+        d.title("Problem beheben")
+        d.transient(self)
+        fr = ttk.Frame(d, padding=14)
+        fr.pack()
+        ttk.Label(fr, text="Was klappt nicht?", style="Head.TLabel").pack(anchor="w", pady=(0, 8))
+        ttk.Button(fr, text="USB-Rechte einrichten (Status orange)", style="Big.TButton",
+                   command=lambda: (d.destroy(), self._fix_udev())).pack(fill="x", pady=3)
+        ttk.Button(fr, text="openFPGALoader installieren / aktualisieren", style="Big.TButton",
+                   command=lambda: (d.destroy(), self._fix_loader())).pack(fill="x", pady=3)
+        ttk.Button(fr, text="Verbindung testen (FPGA erkennen)", style="Big.TButton",
+                   command=lambda: (d.destroy(), self._detect())).pack(fill="x", pady=3)
+        ttk.Label(fr, text="Status rot = Kabel prüfen. Viele USB-C-Kabel sind reine Ladekabel.",
+                  foreground="#555").pack(anchor="w", pady=(10, 0))
+
+    def _pkexec(self, script, what):
+        if not shutil.which("pkexec"):
+            messagebox.showerror("pkexec fehlt", "Bitte im Terminal ausführen:\n\nsudo sh -c '%s'" % script)
+            return
+        self._start(self._pk_worker, script, what)
+
+    def _pk_worker(self, script, what):
+        q = self.q
+        q.put(("step", "%s … (Passwort-Abfrage beachten)" % what))
+        q.put(("log", "$ pkexec sh -c '%s'" % script))
+        p = subprocess.run(["pkexec", "sh", "-c", script], capture_output=True, text=True)
+        for l in (p.stdout + p.stderr).splitlines()[-25:]:
+            q.put(("log", l))
+        ok = p.returncode == 0
+        q.put(("step", "Fertig." if ok else "Fehlgeschlagen."))
+        q.put(("done", (ok, "%s erledigt.%s" % (what, "\nJetzt den Tang einmal ab- und wieder "
+                                                 "anstecken." if "USB" in what else "")
+                        if ok else "%s fehlgeschlagen (Code %d)." % (what, p.returncode))))
+
+    def _fix_udev(self):
+        rule = UDEV_RULE.strip().replace('"', '\\"')
+        script = ('echo "%s" > /etc/udev/rules.d/99-tangnano20k.rules && '
+                  'udevadm control --reload-rules && udevadm trigger && '
+                  'usermod -aG plugdev %s') % (rule, os.environ.get("USER", "root"))
+        self._pkexec(script, "USB-Rechte einrichten")
+
+    def _fix_loader(self):
+        self._pkexec("(apt-get update || true) && apt-get install -y openfpgaloader",
+                     "openFPGALoader installieren")
+
+    def _detect(self):
+        if not self.loader:
+            messagebox.showerror("openFPGALoader fehlt", "Zuerst openFPGALoader installieren.")
+            return
+        self._start(self._run_worker, [self.loader, "-b", "tangnano20k", "--detect"],
+                    "Verbindungstest", None)
+
+
+def main():
+    if sys.version_info < (3, 6):
+        print("Python 3.6 oder neuer nötig.")
+        sys.exit(1)
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()

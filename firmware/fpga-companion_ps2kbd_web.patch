@@ -1,0 +1,2003 @@
+diff --git a/src/httpd.c b/src/httpd.c
+new file mode 100644
+index 0000000..04647d0
+--- /dev/null
++++ b/src/httpd.c
+@@ -0,0 +1,842 @@
++/*
++ * httpd.c - kleiner Webserver für den FPGA-Companion (Port 80)
++ *
++ * Version 1.0.8
++ *
++ * Funktionen:
++ *   GET  /                 Weboberfläche (eingebettet)
++ *   GET  /api/status       Status als JSON (IP, WLAN, Firmware, Laufwerke)
++ *   GET  /api/ls?p=DIR     Verzeichnisliste der SD-Karte als JSON
++ *   GET  /api/dl?p=DATEI   Datei herunterladen
++ *   PUT  /api/up?p=DATEI   Datei hochladen (Body = Dateiinhalt)
++ *   POST /api/rm?p=PFAD    Datei oder leeres Verzeichnis löschen
++ *   POST /api/mkdir?p=DIR  Verzeichnis anlegen
++ *   POST /api/ins?i=N&p=DATEI  Image in Laufwerk N einlegen
++ *   POST /api/ej?i=N       Laufwerk N auswerfen
++ *   POST /api/reset        Core-Reset (Aktion "reset" aus der Core-Konfiguration)
++ *
++ * Aufbau:
++ *   - Ein FreeRTOS-Task, Verbindungen werden nacheinander bearbeitet
++ *     (spart RAM; der RP2040 ist mit der Firmware schon gut gefüllt).
++ *   - Jede Antwort schließt die Verbindung (Connection: close).
++ *   - Pfade sind relativ zur SD-Karte, ".." wird abgelehnt.
++ *   - Eingelegte Images sind gegen Überschreiben/Löschen geschützt,
++ *     genau wie beim FTP-Server.
++ *   - Kein Login: nur für das Heimnetz gedacht, Port 80 nicht nach
++ *     außen freigeben.
++ *
++ * Changelog:
++ *   1.0.8  Hinweistext über eigenen Puffer (war abgeschnitten -> JSON-Fehler)
++ *   1.0.7  Nur aktive Laufwerke anzeigen/anbieten (NanoMig: Storage -> Drives / IDE),
++ *          Hinweis, wie man weitere Floppys freischaltet
++ *   1.0.6  WLAN-Feld aus der Statuszeile entfernt
++ *   1.0.5  WLAN-Signalstärke wieder entfernt: Abfrage aus der Webserver-Task
++ *          legte das WLAN lahm (keine Verbindung mehr)
++ *   1.0.4  Firmware-Anzeige mit eigenen Versionen (Web/PS2) statt nur Git-Stand,
++ *          UTF-8-Zeichen im JSON nicht mehr als \u00xx zerlegt,
++ *          WLAN-Signalstärke wird angezeigt (falsche Kennung PICO_CYW43_SUPPORTED -> LIB_PICO_CYW43_ARCH)
++ *   1.0.3  Titel und Reset-Knopf kernunabhängig (Name kommt vom Kern: NanoMig,
++ *          MiSTeryNano, C64Nano ...)
++ *   1.0.2  Kopfzeile: "Code und Design by Jens aus OWL" statt doppeltem Kernnamen
++ *   1.0.1  Senden in 1-KB-Stücken mit Wiederholung (lwIP-Puffer zu klein für die
++ *          ganze Seite -> Browser bekam nur den Header), sauberes Schließen
++ *   1.0.0  Erste Version
++ */
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <strings.h>
++#include <stdlib.h>
++#include <ctype.h>
++#include <stdarg.h>
++
++/* ==================================================================
++ * Teil 1: reine Hilfsfunktionen (auf dem PC testbar, HTTPD_HOST_TEST)
++ * ================================================================== */
++
++#define HTTPD_PATH_MAX   200     // relativer Pfad auf der SD-Karte
++#define HTTPD_FULL_MAX   (HTTPD_PATH_MAX + 8)
++
++// URL-Dekodierung (%XX und '+'), mit Rückfaltung von UTF-8 U+0080..U+00FF
++// auf ein Byte. Gegenstück zur JSON-Ausgabe, die Bytes >= 0x80 als \u00XX
++// schreibt. So kommen Dateinamen mit Sonderzeichen unverändert zurück.
++static bool url_decode(const char *in, size_t inlen, char *out, size_t cap)
++{
++  size_t o = 0;
++  uint8_t tmp[HTTPD_FULL_MAX * 2];
++  size_t t = 0;
++
++  // 1. Prozentkodierung auflösen
++  for (size_t i = 0; i < inlen; i++) {
++    uint8_t c = (uint8_t)in[i];
++    if (c == '%' && i + 2 < inlen && isxdigit((unsigned char)in[i+1]) && isxdigit((unsigned char)in[i+2])) {
++      char hx[3] = { in[i+1], in[i+2], 0 };
++      c = (uint8_t)strtol(hx, NULL, 16);
++      i += 2;
++    } else if (c == '+') {
++      c = ' ';
++    }
++    if (t >= sizeof(tmp)) return false;
++    tmp[t++] = c;
++  }
++
++  // 2. UTF-8 C2/C3 xx -> ein Byte
++  for (size_t i = 0; i < t; i++) {
++    uint8_t c = tmp[i];
++    if ((c == 0xC2 || c == 0xC3) && i + 1 < t && (tmp[i+1] & 0xC0) == 0x80) {
++      c = (uint8_t)(((c & 0x03) << 6) | (tmp[i+1] & 0x3F));
++      i++;
++    }
++    if (c == 0) return false;          // keine Nullbytes in Pfaden
++    if (o + 1 >= cap) return false;
++    out[o++] = (char)c;
++  }
++  out[o] = 0;
++  return true;
++}
++
++// Parameter "name" aus dem Query-String holen und dekodieren
++static bool query_get(const char *query, const char *name, char *out, size_t cap)
++{
++  if (!query) return false;
++  size_t nlen = strlen(name);
++  const char *p = query;
++  while (*p) {
++    const char *amp = strchr(p, '&');
++    size_t len = amp ? (size_t)(amp - p) : strlen(p);
++    if (len > nlen && p[nlen] == '=' && !strncmp(p, name, nlen))
++      return url_decode(p + nlen + 1, len - nlen - 1, out, cap);
++    if (len == nlen && !strncmp(p, name, nlen)) {   // "name" ohne Wert
++      if (cap) out[0] = 0;
++      return true;
++    }
++    if (!amp) break;
++    p = amp + 1;
++  }
++  return false;
++}
++
++// Pfad normalisieren: führende/doppelte '/' und "." entfernen,
++// ".." und Steuerzeichen ablehnen. Ergebnis ohne führenden '/',
++// "" = Wurzel der SD-Karte.
++static bool norm_rel(const char *in, char *out, size_t cap)
++{
++  size_t o = 0;
++  const char *p = in;
++  out[0] = 0;
++  while (*p) {
++    while (*p == '/' || *p == '\\') p++;
++    if (!*p) break;
++    const char *s = p;
++    while (*p && *p != '/' && *p != '\\') {
++      if ((uint8_t)*p < 0x20) return false;
++      p++;
++    }
++    size_t n = (size_t)(p - s);
++    if (n == 1 && s[0] == '.') continue;
++    if (n == 2 && s[0] == '.' && s[1] == '.') return false;
++    if (o + n + 2 > cap) return false;
++    if (o) out[o++] = '/';
++    memcpy(out + o, s, n);
++    o += n;
++    out[o] = 0;
++  }
++  return true;
++}
++
++// Endung prüfen: passt "name" zu einer der Endungen in ext (NULL-terminiert)?
++static bool ext_ok(const char *name, char **ext)
++{
++  if (!ext) return true;
++  const char *dot = strrchr(name, '.');
++  if (!dot) return false;
++  for (int i = 0; ext[i]; i++)
++    if (!strcasecmp(dot + 1, ext[i])) return true;
++  return false;
++}
++
++// Content-Length aus den Headern lesen, -1 wenn nicht vorhanden
++static long header_content_length(const char *hdr)
++{
++  const char *p = hdr;
++  while ((p = strchr(p, '\n'))) {
++    p++;
++    if (!strncasecmp(p, "Content-Length:", 15)) {
++      p += 15;
++      while (*p == ' ' || *p == '\t') p++;
++      if (!isdigit((unsigned char)*p)) return -1;
++      return strtol(p, NULL, 10);
++    }
++  }
++  return -1;
++}
++
++// Request-Zeile zerlegen: "GET /pfad?query HTTP/1.1"
++// Schreibt Nullbytes in buf. Liefert false bei ungültiger Zeile.
++static bool parse_request_line(char *buf, char **method, char **path, char **query)
++{
++  char *sp1 = strchr(buf, ' ');
++  if (!sp1) return false;
++  *sp1 = 0;
++  char *target = sp1 + 1;
++  char *sp2 = strchr(target, ' ');
++  if (!sp2) return false;
++  *sp2 = 0;
++  char *q = strchr(target, '?');
++  if (q) *q++ = 0;
++  *method = buf;
++  *path = target;
++  *query = q;
++  return (*target == '/');
++}
++
++/* ---- Ausgabepuffer mit JSON-Escaping -------------------------------- */
++typedef struct {
++  int fd;
++  char *buf;
++  size_t cap, len;
++  bool err;
++  size_t (*sink)(int fd, const char *d, size_t n);   // 0 = Fehler
++} out_t;
++
++static void out_flush(out_t *o)
++{
++  if (o->len && !o->err) {
++    if (o->sink(o->fd, o->buf, o->len) != o->len) o->err = true;
++  }
++  o->len = 0;
++}
++
++static void out_raw(out_t *o, const char *s, size_t n)
++{
++  while (n && !o->err) {
++    size_t room = o->cap - o->len;
++    if (!room) { out_flush(o); continue; }
++    size_t c = n < room ? n : room;
++    memcpy(o->buf + o->len, s, c);
++    o->len += c; s += c; n -= c;
++  }
++}
++
++static void out_str(out_t *o, const char *s) { out_raw(o, s, strlen(s)); }
++
++static void out_fmt(out_t *o, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
++static void out_fmt(out_t *o, const char *fmt, ...)
++{
++  char b[96];
++  va_list ap;
++  va_start(ap, fmt);
++  int n = vsnprintf(b, sizeof(b), fmt, ap);
++  va_end(ap);
++  if (n > 0) out_raw(o, b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
++}
++
++// JSON-String inkl. Anführungszeichen; Bytes >= 0x80 als \u00XX
++static void out_json_str(out_t *o, const char *s)
++{
++  out_raw(o, "\"", 1);
++  for (; s && *s; s++) {
++    uint8_t c = (uint8_t)*s;
++    if (c == '"' || c == '\\') { char e[2] = { '\\', (char)c }; out_raw(o, e, 2); }
++    else if (c < 0x20) out_fmt(o, "\\u%04x", c);   // UTF-8 (>= 0x80) unverändert durchreichen
++    else out_raw(o, (const char *)&c, 1);
++  }
++  out_raw(o, "\"", 1);
++}
++
++#ifndef HTTPD_HOST_TEST
++/* ==================================================================
++ * Teil 2: Server auf dem Companion
++ * ================================================================== */
++
++// WLAN-Signalstärke: abgeschaltet. Der direkte CYW43-Aufruf aus der
++// Webserver-Task blockiert das WLAN (getestet mit 1.0.4).
++// #define HTTPD_HAVE_RSSI 1
++#include "lwip/sockets.h"
++#include "lwip/netif.h"
++#include "lwip/ip4_addr.h"
++#include "FreeRTOS.h"
++#include "task.h"
++
++#include "debug.h"
++#include "sdc.h"
++#include "config.h"
++#include "sysctrl.h"
++#include "menu.h"
++#include "version.h"
++#include "httpd.h"
++
++
++#define HTTPD_VERSION "1.0.8"
++#ifdef ENABLE_PS2_KBD
++#include "rp2040/ps2kbd.h"
++#endif
++
++#ifndef FW_VERSION
++#define FW_VERSION "<unbekannt>"
++#endif
++
++#define HTTP_PORT          80
++#define HTTPD_STACK_WORDS  1536
++#define REQ_MAX            1024     // Request-Zeile + Header
++#define XFER_CHUNK         2048
++#define HDR_TIMEOUT_MS     1500     // leere Vorab-Verbindungen der Browser schnell schließen
++#define BODY_TIMEOUT_MS    10000
++
++// Puffer nur während einer Anfrage aus dem FreeRTOS-Heap (spart festen RAM)
++static char    *s_req;
++static uint8_t *s_xbuf;
++
++#include "httpd_page.h"            // Weboberfläche (k_page), erzeugt aus httpd_page.html
++
++/* ---- Senden ----------------------------------------------------------- */
++static void set_timeout(int fd, int ms);
++
++// sendet in kleinen Stücken; ist der lwIP-Speicher gerade voll (ENOMEM),
++// kurz warten und erneut versuchen statt die Verbindung abzubrechen
++#define SEND_CHUNK   1024
++#define SEND_RETRIES 300          // x 10 ms = max. 3 s ohne Fortschritt
++static size_t sock_sink(int fd, const char *d, size_t n)
++{
++  size_t done = 0;
++  int tries = 0;
++  while (done < n) {
++    size_t part = n - done;
++    if (part > SEND_CHUNK) part = SEND_CHUNK;
++    int r = lwip_send(fd, d + done, (int)part, 0);
++    if (r > 0) {
++      done += (size_t)r;
++      tries = 0;
++      continue;
++    }
++    if (++tries > SEND_RETRIES) {
++      debugf("HTTP: Senden abgebrochen nach %u von %u Bytes", (unsigned)done, (unsigned)n);
++      return 0;
++    }
++    vTaskDelay(pdMS_TO_TICKS(10));
++  }
++  return done;
++}
++
++// Verbindung sauber beenden: erst Senderichtung schließen, Rest lesen,
++// damit lwIP noch ausstehende Daten zustellt statt RST zu schicken
++static void sock_close(int fd)
++{
++  char tmp[64];
++  lwip_shutdown(fd, SHUT_WR);
++  set_timeout(fd, 500);
++  for (int i = 0; i < 20; i++)
++    if (lwip_recv(fd, tmp, sizeof(tmp), 0) <= 0) break;
++  lwip_close(fd);
++}
++
++static void set_timeout(int fd, int ms)
++{
++  struct timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
++  lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++  lwip_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
++}
++
++static void send_head(int fd, int code, const char *type, long len, const char *extra)
++{
++  const char *txt = code == 200 ? "OK" : code == 400 ? "Bad Request" :
++                    code == 403 ? "Forbidden" : code == 404 ? "Not Found" :
++                    code == 405 ? "Method Not Allowed" : code == 409 ? "Conflict" :
++                    "Internal Server Error";
++  char h[320];
++  int n = snprintf(h, sizeof(h),
++                   "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nCache-Control: no-store\r\n"
++                   "Connection: close\r\n", code, txt, type);
++  if (len >= 0) n += snprintf(h + n, sizeof(h) - n, "Content-Length: %ld\r\n", len);
++  if (extra) n += snprintf(h + n, sizeof(h) - n, "%s", extra);
++  n += snprintf(h + n, sizeof(h) - n, "\r\n");
++  sock_sink(fd, h, (size_t)n);
++}
++
++static void send_text(int fd, int code, const char *msg)
++{
++  send_head(fd, code, "text/plain; charset=utf-8", (long)strlen(msg), NULL);
++  sock_sink(fd, msg, strlen(msg));
++}
++
++static void send_ok_json(int fd)
++{
++  static const char ok[] = "{\"ok\":true}";
++  send_head(fd, 200, "application/json", (long)(sizeof(ok) - 1), NULL);
++  sock_sink(fd, ok, sizeof(ok) - 1);
++}
++
++static void full_path(const char *rel, char *out, size_t cap)
++{
++  if (rel[0]) snprintf(out, cap, "%s/%s", CARD_MOUNTPOINT, rel);
++  else        snprintf(out, cap, "%s", CARD_MOUNTPOINT);
++}
++
++/* ---- Laufwerke aus der Core-Konfiguration ---------------------------- */
++// Sucht rekursiv alle Dateiauswahlen (fileselector) im Menü des Cores.
++// Doppelte Einträge mit gleichem Index (z. B. DF0 im Haupt- und Untermenü)
++// werden nur einmal geliefert.
++static config_fsel_t *s_fsel[MAX_DRIVES];
++
++static void collect_fsel(config_menu_t *menu, int depth)
++{
++  if (!menu || depth > 6) return;
++  for (config_menu_entry_t *e = menu->entries; e; e = e->next) {
++    if (e->type == CONFIG_MENU_ENTRY_MENU)
++      collect_fsel(e->menu, depth + 1);
++    else if (e->type == CONFIG_MENU_ENTRY_FILESELECTOR && e->fsel) {
++      int i = e->fsel->index;
++      if (i >= 0 && i < MAX_DRIVES && !s_fsel[i]) s_fsel[i] = e->fsel;
++    }
++  }
++}
++
++/* ---- Laufwerke, die der Kern gerade wirklich nutzt ------------------
++ * NanoMig: "Storage -> Drives" (Variable 'D', 0..3 = 1..4 Laufwerke)
++ * schaltet DF1-DF3 frei, "IDE" (Variable 'I') die Festplatten DH0/DH1.
++ * Andere Kerne: alle Laufwerke aus dem Menü gelten als aktiv. */
++static int menu_var(char id, int def)
++{
++  for (menu_variable_t *v = menu_get_variables(); v; v = v->next)
++    if (v->id == id) return v->value;
++  return def;
++}
++
++static bool core_is_nanomig(void)
++{
++  return cfg && cfg->name && !strncmp(cfg->name, "NanoMig", 7);
++}
++
++static bool drive_active(int d)
++{
++  if (!core_is_nanomig()) return true;
++  if (d >= 0 && d <= 3) return d <= menu_var('D', 0);
++  if (d == 4 || d == 5) return menu_var('I', 1) != 0;
++  return true;
++}
++
++static void drives_refresh(void)
++{
++  memset(s_fsel, 0, sizeof(s_fsel));
++  if (cfg) collect_fsel(cfg->menu, 0);
++}
++
++// relativer Pfad des eingelegten Images (für Anzeige und Schutz)
++static bool drive_image_rel(int d, char *out, size_t cap)
++{
++  char *name = sdc_get_image_name(d);
++  if (!name) return false;
++  char *cwd = sdc_get_cwd(d);
++  char full[HTTPD_FULL_MAX + 64];
++  snprintf(full, sizeof(full), "%s/%s", cwd ? cwd : CARD_MOUNTPOINT, name);
++  const char *rel = full;
++  size_t ml = strlen(CARD_MOUNTPOINT);
++  if (!strncmp(rel, CARD_MOUNTPOINT, ml)) rel += ml;
++  while (*rel == '/') rel++;
++  snprintf(out, cap, "%s", rel);
++  return true;
++}
++
++// ist rel gerade als Disk/ROM-Image eingelegt?
++static bool path_mounted(const char *rel)
++{
++  char r[HTTPD_FULL_MAX + 64];
++  for (int d = 0; d < MAX_DRIVES + MAX_IMAGES; d++)
++    if (drive_image_rel(d, r, sizeof(r)) && !strcasecmp(r, rel)) return true;
++  return false;
++}
++
++/* ---- Handler ---------------------------------------------------------- */
++static void h_status(int fd)
++{
++  drives_refresh();
++  out_t o = { .fd = fd, .buf = (char *)s_xbuf, .cap = XFER_CHUNK, .sink = sock_sink };
++  send_head(fd, 200, "application/json", -1, NULL);
++
++  char ip[20] = "-";
++  if (netif_default) ip4addr_ntoa_r(netif_ip4_addr(netif_default), ip, sizeof(ip));
++  int rssi = 0;
++#ifdef HTTPD_HAVE_RSSI
++  int32_t r32 = 0;
++  if (cyw43_wifi_get_rssi(&cyw43_state, &r32) == 0) rssi = (int)r32;
++#endif
++  // Versionsanzeige: eigene Module + Git-Stand des FPGA-Companion ohne "-dirty"
++  char fw[64];
++  {
++    char base[24];
++    snprintf(base, sizeof(base), "%s", FW_VERSION);
++    char *d = strstr(base, "-dirty");
++    if (d) *d = 0;
++#ifdef ENABLE_PS2_KBD
++    snprintf(fw, sizeof(fw), "Web %s · PS/2 %s · Basis %s", HTTPD_VERSION, PS2KBD_VERSION, base);
++#else
++    snprintf(fw, sizeof(fw), "Web %s · Basis %s", HTTPD_VERSION, base);
++#endif
++  }
++  out_str(&o, "{\"fw\":");      out_json_str(&o, fw);
++  out_str(&o, ",\"core\":");    out_json_str(&o, (cfg && cfg->name) ? cfg->name : "");
++  out_str(&o, ",\"ip\":");      out_json_str(&o, ip);
++  out_fmt(&o, ",\"rssi\":%d,\"up\":%lu,\"heap\":%lu,\"drives\":[", rssi,
++          (unsigned long)(xTaskGetTickCount() / configTICK_RATE_HZ),
++          (unsigned long)xPortGetFreeHeapSize());
++
++  bool first = true;
++  char rel[HTTPD_FULL_MAX + 64];
++  for (int d = 0; d < MAX_DRIVES; d++) {
++    config_fsel_t *f = s_fsel[d];
++    if (!f) continue;
++    bool have_img = drive_image_rel(d, rel, sizeof(rel));
++    if (!drive_active(d) && !have_img) continue;   // inaktiv und leer: nicht anzeigen
++    if (!first) out_raw(&o, ",", 1);
++    first = false;
++    out_fmt(&o, "{\"i\":%d,\"label\":", d);
++    out_json_str(&o, f->label ? f->label : "");
++    out_str(&o, ",\"ext\":[");
++    for (int k = 0; f->ext && f->ext[k]; k++) {
++      if (k) out_raw(&o, ",", 1);
++      out_json_str(&o, f->ext[k]);
++    }
++    out_str(&o, "],\"img\":");
++    if (have_img) out_json_str(&o, rel);
++    else out_str(&o, "null");
++    out_fmt(&o, ",\"on\":%s}", drive_active(d) ? "true" : "false");
++  }
++  out_str(&o, "]");
++  // Hinweis, wenn beim NanoMig noch nicht alle Floppys aktiv sind
++  if (core_is_nanomig() && menu_var('D', 0) < 3) {
++    // eigener Puffer: out_fmt() hat nur 96 Byte (1.0.7 schnitt den Text ab -> kaputtes JSON)
++    char hint[160];
++    snprintf(hint, sizeof(hint), "%d von 4 Floppy-Laufwerken aktiv. Mehr: OSD \u2192 Storage \u2192 Drives, "
++             "dann Settings \u2192 Save settings.", menu_var('D', 0) + 1);
++    out_str(&o, ",\"hint\":");
++    out_json_str(&o, hint);
++  }
++  out_str(&o, "}");
++  out_flush(&o);
++}
++
++static void h_ls(int fd, const char *rel)
++{
++  char full[HTTPD_FULL_MAX];
++  full_path(rel, full, sizeof(full));
++
++  DIR dir;
++  FILINFO fno;
++  sdc_lock();
++  FRESULT res = f_opendir(&dir, full);
++  sdc_unlock();
++  if (res != FR_OK) { send_text(fd, 404, "Verzeichnis nicht gefunden"); return; }
++
++  out_t o = { .fd = fd, .buf = (char *)s_xbuf, .cap = XFER_CHUNK, .sink = sock_sink };
++  send_head(fd, 200, "application/json", -1, NULL);
++  out_str(&o, "{\"p\":");
++  out_json_str(&o, rel);
++  out_str(&o, ",\"e\":[");
++  bool first = true;
++  for (;;) {
++    sdc_lock();
++    res = f_readdir(&dir, &fno);
++    sdc_unlock();
++    if (res != FR_OK || !fno.fname[0]) break;
++    if (fno.fattrib & (AM_HID | AM_SYS)) continue;
++    if (fno.fname[0] == '.') continue;
++    if (!first) out_raw(&o, ",", 1);
++    first = false;
++    out_str(&o, "{\"n\":");
++    out_json_str(&o, fno.fname);
++    out_fmt(&o, ",\"s\":%lu,\"d\":%d}", (unsigned long)fno.fsize, (fno.fattrib & AM_DIR) ? 1 : 0);
++    if (o.err) break;
++  }
++  sdc_lock();
++  f_closedir(&dir);
++  sdc_unlock();
++  out_str(&o, "]}");
++  out_flush(&o);
++}
++
++static void h_dl(int fd, const char *rel)
++{
++  char full[HTTPD_FULL_MAX];
++  full_path(rel, full, sizeof(full));
++  FIL f;
++  sdc_lock();
++  FRESULT r = f_open(&f, full, FA_OPEN_EXISTING | FA_READ);
++  sdc_unlock();
++  if (r != FR_OK) { send_text(fd, 404, "Datei nicht gefunden"); return; }
++
++  // Dateiname für den Browser, Anführungszeichen ersetzen
++  const char *base = strrchr(rel, '/');
++  base = base ? base + 1 : rel;
++  char extra[HTTPD_PATH_MAX + 64];
++  int n = snprintf(extra, sizeof(extra), "Content-Disposition: attachment; filename=\"");
++  for (const char *s = base; *s && n < (int)sizeof(extra) - 8; s++)
++    extra[n++] = (*s == '"' || (uint8_t)*s < 0x20) ? '_' : *s;
++  n += snprintf(extra + n, sizeof(extra) - n, "\"\r\n");
++
++  send_head(fd, 200, "application/octet-stream", (long)f_size(&f), extra);
++  for (;;) {
++    UINT br = 0;
++    sdc_lock();
++    r = f_read(&f, s_xbuf, XFER_CHUNK, &br);
++    sdc_unlock();
++    if (r != FR_OK || !br) break;
++    if (sock_sink(fd, (const char *)s_xbuf, br) != br) break;
++    if (br < XFER_CHUNK) break;
++  }
++  sdc_lock();
++  f_close(&f);
++  sdc_unlock();
++}
++
++// Upload: body_have Bytes liegen schon in body (aus dem Header-Puffer)
++static void h_up(int fd, const char *rel, long clen, const char *body, size_t body_have)
++{
++  if (!rel[0] || clen < 0) { send_text(fd, 400, "Pfad oder Länge fehlt"); return; }
++  sdc_lock();
++  bool mounted = path_mounted(rel);
++  sdc_unlock();
++  if (mounted) { send_text(fd, 409, "Datei ist eingelegt, erst auswerfen"); return; }
++
++  char full[HTTPD_FULL_MAX];
++  full_path(rel, full, sizeof(full));
++  FIL f;
++  sdc_lock();
++  FRESULT r = f_open(&f, full, FA_CREATE_ALWAYS | FA_WRITE);
++  sdc_unlock();
++  if (r != FR_OK) { send_text(fd, 500, "Datei kann nicht angelegt werden"); return; }
++
++  set_timeout(fd, BODY_TIMEOUT_MS);
++  long left = clen;
++  bool ok = true;
++  const uint8_t *src = (const uint8_t *)body;
++  size_t have = body_have > (size_t)left ? (size_t)left : body_have;
++  while (left > 0 && ok) {
++    if (!have) {
++      size_t want = (size_t)left < XFER_CHUNK ? (size_t)left : XFER_CHUNK;
++      int got = lwip_recv(fd, s_xbuf, (int)want, 0);
++      if (got <= 0) { ok = false; break; }
++      src = s_xbuf;
++      have = (size_t)got;
++    }
++    UINT bw = 0;
++    sdc_lock();
++    r = f_write(&f, src, (UINT)have, &bw);
++    sdc_unlock();
++    if (r != FR_OK || bw != have) { ok = false; break; }
++    left -= (long)have;
++    have = 0;
++  }
++  sdc_lock();
++  f_close(&f);
++  if (!ok) f_unlink(full);          // halbe Datei nicht liegen lassen
++  sdc_unlock();
++  if (ok) send_ok_json(fd);
++  else    send_text(fd, 500, "Upload abgebrochen (Karte voll oder Verbindung weg)");
++  debugf("HTTP: upload %s %s (%ld Bytes)", rel, ok ? "ok" : "fehlgeschlagen", clen);
++}
++
++static void h_rm(int fd, const char *rel)
++{
++  if (!rel[0]) { send_text(fd, 400, "Wurzelverzeichnis kann nicht gelöscht werden"); return; }
++  char full[HTTPD_FULL_MAX];
++  full_path(rel, full, sizeof(full));
++  sdc_lock();
++  bool mounted = path_mounted(rel);
++  FRESULT r = mounted ? FR_DENIED : f_unlink(full);
++  sdc_unlock();
++  if (mounted)       send_text(fd, 409, "Datei ist eingelegt, erst auswerfen");
++  else if (r != FR_OK) send_text(fd, 500, "Löschen fehlgeschlagen (Verzeichnis nicht leer?)");
++  else               send_ok_json(fd);
++}
++
++static void h_mkdir(int fd, const char *rel)
++{
++  if (!rel[0]) { send_text(fd, 400, "Name fehlt"); return; }
++  char full[HTTPD_FULL_MAX];
++  full_path(rel, full, sizeof(full));
++  sdc_lock();
++  FRESULT r = f_mkdir(full);
++  sdc_unlock();
++  if (r != FR_OK) send_text(fd, 500, "Verzeichnis kann nicht angelegt werden");
++  else            send_ok_json(fd);
++}
++
++static int drive_param(const char *query)
++{
++  char v[8];
++  if (!query_get(query, "i", v, sizeof(v)) || !isdigit((unsigned char)v[0])) return -1;
++  int d = atoi(v);
++  drives_refresh();
++  return (d >= 0 && d < MAX_DRIVES && s_fsel[d]) ? d : -1;
++}
++
++static void h_ins(int fd, const char *query, const char *rel)
++{
++  int d = drive_param(query);
++  if (d < 0) { send_text(fd, 400, "Unbekanntes Laufwerk"); return; }
++  config_fsel_t *fs = s_fsel[d];
++  if (!drive_active(d)) {
++    send_text(fd, 409, d <= 3 ? "Laufwerk ist nicht aktiv. Im OSD unter Storage -> Drives mehr Laufwerke "
++                                "einstellen und mit Settings -> Save settings speichern."
++                              : "Festplatten sind aus. Im OSD unter Storage -> IDE einschalten.");
++    return;
++  }
++
++  const char *slash = strrchr(rel, '/');
++  const char *base = slash ? slash + 1 : rel;
++  if (!base[0]) { send_text(fd, 400, "Dateiname fehlt"); return; }
++  if (!ext_ok(base, fs->ext)) { send_text(fd, 400, "Falsche Dateiendung für dieses Laufwerk"); return; }
++
++  char full[HTTPD_FULL_MAX];
++  full_path(rel, full, sizeof(full));
++  FILINFO fno;
++  sdc_lock();
++  FRESULT r = f_stat(full, &fno);
++  sdc_unlock();
++  if (r != FR_OK || (fno.fattrib & AM_DIR)) { send_text(fd, 404, "Datei nicht gefunden"); return; }
++
++  // Arbeitsverzeichnis des Laufwerks auf den Ordner der Datei setzen,
++  // dann einlegen wie im OSD-Menü
++  char dirpath[HTTPD_FULL_MAX];
++  if (slash) snprintf(dirpath, sizeof(dirpath), "%s/%.*s", CARD_MOUNTPOINT, (int)(slash - rel), rel);
++  else       snprintf(dirpath, sizeof(dirpath), "%s", CARD_MOUNTPOINT);
++  sdc_set_cwd(d, dirpath);
++
++  char name[HTTPD_PATH_MAX];
++  snprintf(name, sizeof(name), "%s", base);
++  if (sdc_image_open(d, name) != 0) { send_text(fd, 500, "Einlegen fehlgeschlagen"); return; }
++  if (fs->action) sys_run_action(fs->action);   // z. B. Reset nach HDF-Wechsel
++  debugf("HTTP: Laufwerk %d <- %s", d, rel);
++  send_ok_json(fd);
++}
++
++static void h_ej(int fd, const char *query)
++{
++  int d = drive_param(query);
++  if (d < 0) { send_text(fd, 400, "Unbekanntes Laufwerk"); return; }
++  sdc_image_open(d, NULL);
++  debugf("HTTP: Laufwerk %d ausgeworfen", d);
++  send_ok_json(fd);
++}
++
++static void h_reset(int fd)
++{
++  config_action_t *a = config_get_action("reset");
++  if (a) {
++    sys_run_action(a);
++  } else {
++    sys_set_val('R', 1);
++    vTaskDelay(pdMS_TO_TICKS(50));
++    sys_set_val('R', 0);
++  }
++  debugf("HTTP: Reset");
++  send_ok_json(fd);
++}
++
++/* ---- eine Verbindung bearbeiten ------------------------------------- */
++static void handle(int fd)
++{
++  set_timeout(fd, HDR_TIMEOUT_MS);
++
++  // Header lesen bis Leerzeile
++  size_t len = 0;
++  char *eoh = NULL;
++  while (len < REQ_MAX) {
++    int r = lwip_recv(fd, s_req + len, (int)(REQ_MAX - len), 0);
++    if (r <= 0) return;                     // leere Vorab-Verbindung oder Abbruch
++    len += (size_t)r;
++    s_req[len] = 0;
++    if ((eoh = strstr(s_req, "\r\n\r\n"))) break;
++  }
++  if (!eoh) { send_text(fd, 400, "Header zu lang"); return; }
++
++  char *body = eoh + 4;
++  size_t body_have = len - (size_t)(body - s_req);
++  long clen = header_content_length(s_req);
++
++  char *eol = strstr(s_req, "\r\n");
++  *eol = 0;
++  char *method, *path, *query;
++  if (!parse_request_line(s_req, &method, &path, &query)) { send_text(fd, 400, "Ungültige Anfrage"); return; }
++
++  bool get = !strcmp(method, "GET"), post = !strcmp(method, "POST"), put = !strcmp(method, "PUT");
++
++  if (get && (!strcmp(path, "/") || !strcmp(path, "/index.html"))) {
++    send_head(fd, 200, "text/html; charset=utf-8", (long)strlen(k_page), NULL);
++    sock_sink(fd, k_page, strlen(k_page));
++    return;
++  }
++  if (strncmp(path, "/api/", 5)) { send_text(fd, 404, "Nicht gefunden"); return; }
++  const char *api = path + 5;
++
++  // Pfadparameter, falls vorhanden
++  char raw[HTTPD_PATH_MAX], rel[HTTPD_PATH_MAX];
++  raw[0] = 0;
++  bool has_p = query_get(query, "p", raw, sizeof(raw));
++  if (has_p && !norm_rel(raw, rel, sizeof(rel))) { send_text(fd, 403, "Ungültiger Pfad"); return; }
++  if (!has_p) rel[0] = 0;
++
++  if (get && !strcmp(api, "status"))         h_status(fd);
++  else if (get && !strcmp(api, "ls"))        h_ls(fd, rel);
++  else if (get && !strcmp(api, "dl"))        h_dl(fd, rel);
++  else if (put && !strcmp(api, "up"))        h_up(fd, rel, clen, body, body_have);
++  else if (post && !strcmp(api, "rm"))       h_rm(fd, rel);
++  else if (post && !strcmp(api, "mkdir"))    h_mkdir(fd, rel);
++  else if (post && !strcmp(api, "ins"))      h_ins(fd, query, rel);
++  else if (post && !strcmp(api, "ej"))       h_ej(fd, query);
++  else if (post && !strcmp(api, "reset"))    h_reset(fd);
++  else send_text(fd, 404, "Unbekannte Funktion");
++}
++
++static void httpd_thread(void *arg)
++{
++  (void)arg;
++  while (netif_default == NULL)            // warten bis lwIP und Netz bereit
++    vTaskDelay(pdMS_TO_TICKS(200));
++
++  int lfd = lwip_socket(AF_INET, SOCK_STREAM, 0);
++  if (lfd < 0) { debugf("HTTP: kein Socket"); vTaskDelete(NULL); return; }
++  struct sockaddr_in sa;
++  memset(&sa, 0, sizeof(sa));
++  sa.sin_family = AF_INET;
++  sa.sin_port = PP_HTONS(HTTP_PORT);
++  sa.sin_addr.s_addr = PP_HTONL(INADDR_ANY);
++  int one = 1;
++  lwip_setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++  if (lwip_bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || lwip_listen(lfd, 4) < 0) {
++    debugf("HTTP: Port %d nicht verfügbar", HTTP_PORT);
++    lwip_close(lfd);
++    vTaskDelete(NULL);
++    return;
++  }
++  debugf("HTTP: Webserver auf Port %d", HTTP_PORT);
++
++  for (;;) {
++    int fd = lwip_accept(lfd, NULL, NULL);
++    if (fd < 0) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
++    s_req  = pvPortMalloc(REQ_MAX + 1);
++    s_xbuf = pvPortMalloc(XFER_CHUNK);
++    if (s_req && s_xbuf) {
++      handle(fd);
++    } else {
++      static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
++      lwip_send(fd, busy, sizeof(busy) - 1, 0);
++      debugf("HTTP: kein Speicher frei");
++    }
++    if (s_req)  vPortFree(s_req);
++    if (s_xbuf) vPortFree(s_xbuf);
++    s_req = NULL; s_xbuf = NULL;
++    sock_close(fd);
++  }
++}
++
++void httpd_init(void)
++{
++  if (xTaskCreate(httpd_thread, "httpd", HTTPD_STACK_WORDS, NULL,
++                  configMAX_PRIORITIES - 3, NULL) != pdPASS)
++    debugf("HTTP: Task konnte nicht gestartet werden");
++}
++
++#endif // HTTPD_HOST_TEST
+diff --git a/src/httpd.h b/src/httpd.h
+new file mode 100644
+index 0000000..638331a
+--- /dev/null
++++ b/src/httpd.h
+@@ -0,0 +1,15 @@
++/*
++ * httpd.h - kleiner Webserver für den FPGA-Companion (Port 80)
++ *
++ * Version 1.0.0
++ *
++ * Changelog:
++ *   1.0.0  Erste Version: Statusseite, Disks einlegen/auswerfen,
++ *          Dateien hoch-/runterladen/löschen, Core-Reset
++ */
++#ifndef HTTPD_H
++#define HTTPD_H
++
++void httpd_init(void);
++
++#endif // HTTPD_H
+diff --git a/src/httpd_page.h b/src/httpd_page.h
+new file mode 100644
+index 0000000..79c287b
+--- /dev/null
++++ b/src/httpd_page.h
+@@ -0,0 +1,103 @@
++// automatisch erzeugt aus httpd_page.html mit mkpage.py - nicht von Hand ändern
++static const char k_page[] =
++  "<!DOCTYPE html>\n"
++  "<html lang=\"de\">\n"
++  "<head>\n"
++  "<meta charset=\"utf-8\">\n"
++  "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
++  "<title>FPGA-Companion</title>\n"
++  "<style>\n"
++  ":root{--bg:#f2f4f3;--p:#fff;--t:#17201c;--m:#5d6a64;--l:#d4dcd8;--a:#1f6f4a;--w:#a33b2b;color-scheme:light}\n"
++  "@media(prefers-color-scheme:dark){:root{--bg:#111614;--p:#19211d;--t:#e4ebe7;--m:#98a69f;--l:#2d3934;--a:#5cc48f;--w:#ef8a78;color-scheme:dark}}\n"
++  "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.5 system-ui,sans-serif}\n"
++  "main{max-width:860px;margin:0 auto;padding:16px;display:grid;gap:14px}\n"
++  "h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 8px}\n"
++  "section{background:var(--p);border:1px solid var(--l);border-radius:8px;padding:14px}\n"
++  ".st{display:flex;flex-wrap:wrap;gap:6px 18px;color:var(--m);font-size:13px}.st b{color:var(--t);font-weight:600}\n"
++  "table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid var(--l);vertical-align:middle}\n"
++  "tr:last-child td{border-bottom:0}.r{text-align:right;white-space:nowrap}.mono{font-family:ui-monospace,monospace;font-size:13px}\n"
++  ".dim{color:var(--m)}a{color:var(--a);text-decoration:none}a:hover{text-decoration:underline}\n"
++  "button,select{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--l);border-radius:6px;background:var(--p);color:var(--t);cursor:pointer}\n"
++  "button:hover{border-color:var(--a)}button.w{color:var(--w)}button.pri{background:var(--a);color:#fff;border-color:var(--a)}\n"
++  ".bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}\n"
++  ".crumb{font-family:ui-monospace,monospace;font-size:13px}\n"
++  "#drop{border:2px dashed var(--l);border-radius:8px;padding:12px;text-align:center;color:var(--m);margin-top:10px}\n"
++  "#drop.on{border-color:var(--a);color:var(--a)}\n"
++  "#msg{min-height:20px;font-size:13px}#msg.err{color:var(--w)}\n"
++  "progress{width:100%;height:8px}\n"
++  "</style>\n"
++  "</head>\n"
++  "<body>\n"
++  "<main>\n"
++  "<header class=\"bar\"><h1 id=\"core\">FPGA-Companion</h1><span class=\"dim\">Code und Design by Jens aus OWL</span><span style=\"flex:1\"></span><button class=\"w\" id=\"rst\">Reset</button></header>\n"
++  "<section><div class=\"st\" id=\"st\">Lade Status \342\200\246</div></section>\n"
++  "<section><h2>Laufwerke</h2><table id=\"drv\"></table><div class=\"dim\" id=\"hint\" style=\"margin-top:8px;font-size:13px\"></div></section>\n"
++  "<section>\n"
++  "<div class=\"bar\"><h2 style=\"margin:0\">SD-Karte</h2><span class=\"crumb\" id=\"cr\"></span><span style=\"flex:1\"></span><button id=\"mk\">Neuer Ordner</button></div>\n"
++  "<table id=\"ls\"></table>\n"
++  "<div id=\"drop\">Dateien hierher ziehen oder <a href=\"#\" id=\"pick\">ausw\303\244hlen</a><input type=\"file\" id=\"fi\" multiple hidden></div>\n"
++  "<progress id=\"pg\" value=\"0\" max=\"1\" hidden></progress>\n"
++  "<div id=\"msg\"></div>\n"
++  "</section>\n"
++  "</main>\n"
++  "<script>\n"
++  "const $=s=>document.querySelector(s),E=encodeURIComponent;\n"
++  "let cwd='',drives=[],busy=false;\n"
++  "function el(t,a,...k){const e=document.createElement(t);for(const x in a||{}){if(x=='on')for(const v in a.on)e.addEventListener(v,a.on[v]);else e[x]=a[x]}for(const c of k)e.append(c);return e}\n"
++  "function msg(t,err){const m=$('#msg');m.textContent=t||'';m.className=err?'err':''}\n"
++  "async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());const c=r.headers.get('content-type')||'';return c.includes('json')?r.json():r.text()}\n"
++  "function sz(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':(n/1048576).toFixed(1)+' MB'}\n"
++  "function up(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h+' h '+m+' min'}\n"
++  "function join(a,b){return a?a+'/'+b:b}\n"
++  "function ext(n){const i=n.lastIndexOf('.');return i<0?'':n.slice(i+1).toLowerCase()}\n"
++  "async function status(){\n"
++  "const s=await api('/api/status');drives=s.drives;\n"
++  "$('#hint').textContent=s.hint||'';\n"
++  "if(s.core){$('#core').textContent=s.core;document.title=s.core}\n"
++  "const st=$('#st');st.textContent='';\n"
++  "const it=[['IP',s.ip],['Laufzeit',up(s.up)],['Freier Speicher',sz(s.heap)],['Firmware',s.fw]];\n"
++  "for(const [k,v] of it)st.append(el('span',{},k+': ',el('b',{textContent:v})));\n"
++  "const t=$('#drv');t.textContent='';\n"
++  "for(const d of drives){\n"
++  "const name=d.img?el('span',{className:'mono',textContent:d.img+(d.on===false?'  (Laufwerk aus)':'')}):el('span',{className:'dim',textContent:'leer'});\n"
++  "const b=d.img?el('button',{textContent:'Auswerfen',on:{click:()=>act('/api/ej?i='+d.i,d.label+' ausgeworfen')}}):'';\n"
++  "t.append(el('tr',{},el('td',{textContent:d.label}),el('td',{},name),el('td',{className:'r'},b)));\n"
++  "}\n"
++  "}\n"
++  "async function ls(p){\n"
++  "const r=await api('/api/ls?p='+E(p));cwd=r.p;\n"
++  "const cr=$('#cr');cr.textContent='';\n"
++  "cr.append(el('a',{href:'#',textContent:'/',on:{click:e=>{e.preventDefault();ls('')}}}));\n"
++  "let acc='';for(const part of cwd?cwd.split('/'):[]){acc=join(acc,part);const q=acc;cr.append(el('a',{href:'#',textContent:part,on:{click:e=>{e.preventDefault();ls(q)}}}),'/')}\n"
++  "const e=r.e.sort((a,b)=>b.d-a.d||a.n.localeCompare(b.n,'de',{numeric:true}));\n"
++  "const t=$('#ls');t.textContent='';\n"
++  "if(cwd){const pa=cwd.includes('/')?cwd.slice(0,cwd.lastIndexOf('/')):'';t.append(el('tr',{},el('td',{colSpan:3},el('a',{href:'#',textContent:'\342\206\221 ..',on:{click:x=>{x.preventDefault();ls(pa)}}}))))}\n"
++  "if(!e.length)t.append(el('tr',{},el('td',{className:'dim',colSpan:3,textContent:'Ordner ist leer'})));\n"
++  "for(const f of e){\n"
++  "const fp=join(cwd,f.n);\n"
++  "if(f.d){t.append(el('tr',{},el('td',{},el('a',{href:'#',textContent:'\360\237\223\201 '+f.n,on:{click:x=>{x.preventDefault();ls(fp)}}})),el('td',{}),el('td',{className:'r'},el('button',{className:'w',textContent:'L\303\266schen',on:{click:()=>rm(fp,f.n)}}))));continue}\n"
++  "const fit=drives.filter(d=>d.on!==false&&(!d.ext.length||d.ext.includes(ext(f.n))));\n"
++  "let ins='';\n"
++  "if(fit.length){ins=el('select',{on:{change:x=>{const i=x.target.value;x.target.selectedIndex=0;if(i!=='')act('/api/ins?i='+i+'&p='+E(fp),f.n+' eingelegt')}}},el('option',{value:'',textContent:'Einlegen in \342\200\246'}));for(const d of fit)ins.append(el('option',{value:d.i,textContent:d.label}))}\n"
++  "t.append(el('tr',{},el('td',{className:'mono',textContent:f.n}),el('td',{className:'r dim',textContent:sz(f.s)}),\n"
++  "el('td',{className:'r'},ins,' ',el('a',{href:'/api/dl?p='+E(fp),textContent:'Laden'}),' ',el('button',{className:'w',textContent:'L\303\266schen',on:{click:()=>rm(fp,f.n)}}))));\n"
++  "}\n"
++  "}\n"
++  "async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}\n"
++  "function rm(p,n){if(confirm(n+' wirklich l\303\266schen?'))act('/api/rm?p='+E(p),n+' gel\303\266scht')}\n"
++  "$('#mk').onclick=()=>{const n=prompt('Name des neuen Ordners:');if(n)act('/api/mkdir?p='+E(join(cwd,n)),'Ordner angelegt')};\n"
++  "$('#rst').onclick=()=>{if(confirm(($('#core').textContent||'Rechner')+' jetzt zur\303\274cksetzen?'))act('/api/reset','Reset ausgel\303\266st')};\n"
++  "function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));\n"
++  "x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg('Lade hoch ('+(i+1)+'/'+n+'): '+f.name)};\n"
++  "x.onload=()=>x.status==200?ok():no(new Error(x.responseText||'Fehler '+x.status));x.onerror=()=>no(new Error('Verbindung unterbrochen'));x.send(f)})}\n"
++  "async function upload(files){if(busy||!files.length)return;busy=true;$('#pg').hidden=false;\n"
++  "try{for(let i=0;i<files.length;i++)await put(files[i],i,files.length);msg(files.length+' Datei(en) hochgeladen')}catch(e){msg(e.message,1)}\n"
++  "$('#pg').hidden=true;busy=false;await ls(cwd)}\n"
++  "$('#pick').onclick=e=>{e.preventDefault();$('#fi').click()};$('#fi').onchange=e=>upload([...e.target.files]);\n"
++  "const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';\n"
++  "dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};\n"
++  "(async()=>{try{await status();await ls('')}catch(e){msg(e.message,1)}\n"
++  "setInterval(()=>{if(!busy)status().catch(()=>{})},5000)})();\n"
++  "</script>\n"
++  "</body>\n"
++  "</html>\n";
+diff --git a/src/httpd_page.html b/src/httpd_page.html
+new file mode 100644
+index 0000000..99efe03
+--- /dev/null
++++ b/src/httpd_page.html
+@@ -0,0 +1,101 @@
++<!DOCTYPE html>
++<html lang="de">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1">
++<title>FPGA-Companion</title>
++<style>
++:root{--bg:#f2f4f3;--p:#fff;--t:#17201c;--m:#5d6a64;--l:#d4dcd8;--a:#1f6f4a;--w:#a33b2b;color-scheme:light}
++@media(prefers-color-scheme:dark){:root{--bg:#111614;--p:#19211d;--t:#e4ebe7;--m:#98a69f;--l:#2d3934;--a:#5cc48f;--w:#ef8a78;color-scheme:dark}}
++*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.5 system-ui,sans-serif}
++main{max-width:860px;margin:0 auto;padding:16px;display:grid;gap:14px}
++h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 8px}
++section{background:var(--p);border:1px solid var(--l);border-radius:8px;padding:14px}
++.st{display:flex;flex-wrap:wrap;gap:6px 18px;color:var(--m);font-size:13px}.st b{color:var(--t);font-weight:600}
++table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid var(--l);vertical-align:middle}
++tr:last-child td{border-bottom:0}.r{text-align:right;white-space:nowrap}.mono{font-family:ui-monospace,monospace;font-size:13px}
++.dim{color:var(--m)}a{color:var(--a);text-decoration:none}a:hover{text-decoration:underline}
++button,select{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--l);border-radius:6px;background:var(--p);color:var(--t);cursor:pointer}
++button:hover{border-color:var(--a)}button.w{color:var(--w)}button.pri{background:var(--a);color:#fff;border-color:var(--a)}
++.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
++.crumb{font-family:ui-monospace,monospace;font-size:13px}
++#drop{border:2px dashed var(--l);border-radius:8px;padding:12px;text-align:center;color:var(--m);margin-top:10px}
++#drop.on{border-color:var(--a);color:var(--a)}
++#msg{min-height:20px;font-size:13px}#msg.err{color:var(--w)}
++progress{width:100%;height:8px}
++</style>
++</head>
++<body>
++<main>
++<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim">Code und Design by Jens aus OWL</span><span style="flex:1"></span><button class="w" id="rst">Reset</button></header>
++<section><div class="st" id="st">Lade Status …</div></section>
++<section><h2>Laufwerke</h2><table id="drv"></table><div class="dim" id="hint" style="margin-top:8px;font-size:13px"></div></section>
++<section>
++ <div class="bar"><h2 style="margin:0">SD-Karte</h2><span class="crumb" id="cr"></span><span style="flex:1"></span><button id="mk">Neuer Ordner</button></div>
++ <table id="ls"></table>
++ <div id="drop">Dateien hierher ziehen oder <a href="#" id="pick">auswählen</a><input type="file" id="fi" multiple hidden></div>
++ <progress id="pg" value="0" max="1" hidden></progress>
++ <div id="msg"></div>
++</section>
++</main>
++<script>
++const $=s=>document.querySelector(s),E=encodeURIComponent;
++let cwd='',drives=[],busy=false;
++function el(t,a,...k){const e=document.createElement(t);for(const x in a||{}){if(x=='on')for(const v in a.on)e.addEventListener(v,a.on[v]);else e[x]=a[x]}for(const c of k)e.append(c);return e}
++function msg(t,err){const m=$('#msg');m.textContent=t||'';m.className=err?'err':''}
++async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());const c=r.headers.get('content-type')||'';return c.includes('json')?r.json():r.text()}
++function sz(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':(n/1048576).toFixed(1)+' MB'}
++function up(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h+' h '+m+' min'}
++function join(a,b){return a?a+'/'+b:b}
++function ext(n){const i=n.lastIndexOf('.');return i<0?'':n.slice(i+1).toLowerCase()}
++async function status(){
++ const s=await api('/api/status');drives=s.drives;
++ $('#hint').textContent=s.hint||'';
++ if(s.core){$('#core').textContent=s.core;document.title=s.core}
++ const st=$('#st');st.textContent='';
++ const it=[['IP',s.ip],['Laufzeit',up(s.up)],['Freier Speicher',sz(s.heap)],['Firmware',s.fw]];
++ for(const [k,v] of it)st.append(el('span',{},k+': ',el('b',{textContent:v})));
++ const t=$('#drv');t.textContent='';
++ for(const d of drives){
++  const name=d.img?el('span',{className:'mono',textContent:d.img+(d.on===false?'  (Laufwerk aus)':'')}):el('span',{className:'dim',textContent:'leer'});
++  const b=d.img?el('button',{textContent:'Auswerfen',on:{click:()=>act('/api/ej?i='+d.i,d.label+' ausgeworfen')}}):'';
++  t.append(el('tr',{},el('td',{textContent:d.label}),el('td',{},name),el('td',{className:'r'},b)));
++ }
++}
++async function ls(p){
++ const r=await api('/api/ls?p='+E(p));cwd=r.p;
++ const cr=$('#cr');cr.textContent='';
++ cr.append(el('a',{href:'#',textContent:'/',on:{click:e=>{e.preventDefault();ls('')}}}));
++ let acc='';for(const part of cwd?cwd.split('/'):[]){acc=join(acc,part);const q=acc;cr.append(el('a',{href:'#',textContent:part,on:{click:e=>{e.preventDefault();ls(q)}}}),'/')}
++ const e=r.e.sort((a,b)=>b.d-a.d||a.n.localeCompare(b.n,'de',{numeric:true}));
++ const t=$('#ls');t.textContent='';
++ if(cwd){const pa=cwd.includes('/')?cwd.slice(0,cwd.lastIndexOf('/')):'';t.append(el('tr',{},el('td',{colSpan:3},el('a',{href:'#',textContent:'↑ ..',on:{click:x=>{x.preventDefault();ls(pa)}}}))))}
++ if(!e.length)t.append(el('tr',{},el('td',{className:'dim',colSpan:3,textContent:'Ordner ist leer'})));
++ for(const f of e){
++  const fp=join(cwd,f.n);
++  if(f.d){t.append(el('tr',{},el('td',{},el('a',{href:'#',textContent:'📁 '+f.n,on:{click:x=>{x.preventDefault();ls(fp)}}})),el('td',{}),el('td',{className:'r'},el('button',{className:'w',textContent:'Löschen',on:{click:()=>rm(fp,f.n)}}))));continue}
++  const fit=drives.filter(d=>d.on!==false&&(!d.ext.length||d.ext.includes(ext(f.n))));
++  let ins='';
++  if(fit.length){ins=el('select',{on:{change:x=>{const i=x.target.value;x.target.selectedIndex=0;if(i!=='')act('/api/ins?i='+i+'&p='+E(fp),f.n+' eingelegt')}}},el('option',{value:'',textContent:'Einlegen in …'}));for(const d of fit)ins.append(el('option',{value:d.i,textContent:d.label}))}
++  t.append(el('tr',{},el('td',{className:'mono',textContent:f.n}),el('td',{className:'r dim',textContent:sz(f.s)}),
++   el('td',{className:'r'},ins,' ',el('a',{href:'/api/dl?p='+E(fp),textContent:'Laden'}),' ',el('button',{className:'w',textContent:'Löschen',on:{click:()=>rm(fp,f.n)}}))));
++ }
++}
++async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}
++function rm(p,n){if(confirm(n+' wirklich löschen?'))act('/api/rm?p='+E(p),n+' gelöscht')}
++$('#mk').onclick=()=>{const n=prompt('Name des neuen Ordners:');if(n)act('/api/mkdir?p='+E(join(cwd,n)),'Ordner angelegt')};
++$('#rst').onclick=()=>{if(confirm(($('#core').textContent||'Rechner')+' jetzt zurücksetzen?'))act('/api/reset','Reset ausgelöst')};
++function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));
++ x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg('Lade hoch ('+(i+1)+'/'+n+'): '+f.name)};
++ x.onload=()=>x.status==200?ok():no(new Error(x.responseText||'Fehler '+x.status));x.onerror=()=>no(new Error('Verbindung unterbrochen'));x.send(f)})}
++async function upload(files){if(busy||!files.length)return;busy=true;$('#pg').hidden=false;
++ try{for(let i=0;i<files.length;i++)await put(files[i],i,files.length);msg(files.length+' Datei(en) hochgeladen')}catch(e){msg(e.message,1)}
++ $('#pg').hidden=true;busy=false;await ls(cwd)}
++$('#pick').onclick=e=>{e.preventDefault();$('#fi').click()};$('#fi').onchange=e=>upload([...e.target.files]);
++const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';
++dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};
++(async()=>{try{await status();await ls('')}catch(e){msg(e.message,1)}
++ setInterval(()=>{if(!busy)status().catch(()=>{})},5000)})();
++</script>
++</body>
++</html>
+diff --git a/src/main.c b/src/main.c
+index 01f47db..33fa2f5 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -12,6 +12,9 @@
+ #include "../inifile.h"
+ #include "../debug.h"
+ #include "../ftpd.h"
++#ifdef ENABLE_HTTPD
++#include "../httpd.h"
++#endif
+ #include "../telnetd.h"
+ #include "../xml.h"
+ #include "../at_wifi.h"
+@@ -97,6 +100,9 @@ static void com_task(__attribute__((unused)) void *p ) {
+       debugf("Image upload in progress, delaying ready action");
+ 
+     ftpd_init();
++#ifdef ENABLE_HTTPD
++    httpd_init();     // Webserver auf Port 80
++#endif
+     
+     // finally prepare for wifi communication
+     at_wifi_init();
+diff --git a/src/menu.c b/src/menu.c
+index 5fac423..3d2d122 100644
+--- a/src/menu.c
++++ b/src/menu.c
+@@ -1883,6 +1883,42 @@ static void menu_handle_latin1(uint8_t code) {
+     menu_eject_drive();                    // delete key on a drive
+ }
+ 
++// sucht rekursiv den Fileselector-Eintrag mit dem gegebenen Laufwerksindex
++static config_menu_entry_t *menu_find_fsel(config_menu_t *menu, int index, int depth) {
++  if(!menu || depth > 6) return NULL;
++  for(config_menu_entry_t *e = menu->entries; e; e = e->next) {
++    if(e->type == CONFIG_MENU_ENTRY_MENU) {
++      config_menu_entry_t *r = menu_find_fsel(e->menu, index, depth + 1);
++      if(r) return r;
++    } else if(e->type == CONFIG_MENU_ENTRY_FILESELECTOR && e->fsel && e->fsel->index == index)
++      return e;
++  }
++  return NULL;
++}
++
++// OSD öffnen und direkt in den Fileselector von Laufwerk index springen
++static void menu_fsel_hotkey(int index) {
++  if(!cfg || !menu_state) return;
++  config_menu_entry_t *entry = menu_find_fsel(cfg->menu, index, 0);
++  if(!entry) { menu_debugf("kein Fileselector fuer Laufwerk %d", index); return; }
++
++  menu_dialog_close();
++  menu_timer_enable(false);
++  if(!osd_is_visible()) osd_enable(OSD_VISIBLE);
++
++  // schon offene Fileselector schließen, damit sich nichts stapelt
++  while(menu_state->prev && menu_state->type == MENU_TYPE_FILESELECTOR)
++    menu_pop();
++
++  menu_file_selector_open(entry);
++  menu_do(0);   // zeichnen
++}
++
++void menu_open_fileselector(int index) {
++  if(index >= 0 && index < MAX_DRIVES)
++    menu_notify(MENU_EVENT_FSEL_OPEN + index);
++}
++
+ static void menu_task(__attribute__((unused)) void *parms) {
+   menu_debugf("task running");
+ 
+@@ -1893,6 +1929,10 @@ static void menu_task(__attribute__((unused)) void *parms) {
+     xQueueReceive(menu_queue, &cmd, 0xffffffffUL);
+     menu_debugf("command %04lx", cmd);
+ 
++    if(cmd >= MENU_EVENT_FSEL_OPEN && cmd < MENU_EVENT_FSEL_OPEN + MAX_DRIVES) {
++      menu_fsel_hotkey(cmd - MENU_EVENT_FSEL_OPEN);
++    } else
++
+     if(cmd == MENU_EVENT_SYSTEM) {
+       menu_debugf("system menu requested");
+       menu_dialog_close();
+diff --git a/src/menu.h b/src/menu.h
+index 95c917c..769543b 100644
+--- a/src/menu.h
++++ b/src/menu.h
+@@ -32,6 +32,9 @@
+ #define MENU_EVENT_NETWORK_GOT_IP       18
+ #define MENU_EVENT_NETWORK_DISCONNECTED 19
+ 
++// Fileselector eines Laufwerks direkt öffnen (PS/2-Sondertasten)
++#define MENU_EVENT_FSEL_OPEN    64  // 64..64+MAX_DRIVES-1
++
+ #define MENU_EVENT_KEY_LATIN1    256  // 256..511
+ 
+ typedef struct menu_variable {
+@@ -54,5 +57,6 @@ void menu_joystick_state(unsigned char state);
+ void menu_button_state(unsigned char state);
+ void menu_run_current_image_action(void);
+ void menu_draw_dialog(const char *title, const char *msg);
++void menu_open_fileselector(int index);
+ 
+ #endif // MENU_H
+diff --git a/src/mkpage.py b/src/mkpage.py
+new file mode 100644
+index 0000000..50eb8ac
+--- /dev/null
++++ b/src/mkpage.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++# Erzeugt httpd_page.h aus httpd_page.html (Weboberfläche als C-String)
++import re, sys
++src = open(sys.argv[1] if len(sys.argv) > 1 else "httpd_page.html", encoding="utf-8").read()
++# Einrückungen am Zeilenanfang entfernen, spart Flash
++src = "\n".join(l.strip() for l in src.splitlines() if l.strip())
++out = ['// automatisch erzeugt aus httpd_page.html mit mkpage.py - nicht von Hand ändern',
++       'static const char k_page[] =']
++for line in src.split("\n"):
++    b = (line + "\n").encode("utf-8")
++    s = ""
++    for c in b:
++        if c == 0x22: s += '\\"'
++        elif c == 0x5c: s += '\\\\'
++        elif c == 0x0a: s += '\\n'
++        elif 0x20 <= c < 0x7f: s += chr(c)
++        else: s += "\\%03o" % c
++    out.append('  "' + s + '"')
++out[-1] += ";"
++open("httpd_page.h", "w").write("\n".join(out) + "\n")
++print("httpd_page.h:", len(src.encode()), "Bytes")
+diff --git a/src/rp2040/CMakeLists.txt b/src/rp2040/CMakeLists.txt
+index 70fb898..9cac4f7 100644
+--- a/src/rp2040/CMakeLists.txt
++++ b/src/rp2040/CMakeLists.txt
+@@ -114,10 +114,12 @@ target_compile_definitions(${PROJECT} PRIVATE
+ )
+ 
+ if(${BOARD} STREQUAL PICO)
+-   add_compile_definitions(${PROJECT} PRIVATE MISTLE_BOARD=0 ENABLE_WIFI ENABLE_BLUETOOTH)
++   add_compile_definitions(${PROJECT} PRIVATE MISTLE_BOARD=0 ENABLE_WIFI ENABLE_BLUETOOTH ENABLE_PS2_KBD)
++   target_sources(${PROJECT} PRIVATE ps2kbd.c)
+    add_custom_command(TARGET ${PROJECT} POST_BUILD COMMAND ${CMAKE_COMMAND} -E cmake_echo_color --cyan "Firmware has been built for Raspberry Pi Pico or Pico-W.")
+ elseif(${BOARD} STREQUAL PICO2)
+-   add_compile_definitions(${PROJECT} PRIVATE MISTLE_BOARD=1 ENABLE_WIFI ENABLE_BLUETOOTH)
++   add_compile_definitions(${PROJECT} PRIVATE MISTLE_BOARD=1 ENABLE_WIFI ENABLE_BLUETOOTH ENABLE_PS2_KBD ENABLE_HTTPD)
++   target_sources(${PROJECT} PRIVATE ps2kbd.c ../httpd.c)
+    add_custom_command(TARGET ${PROJECT} POST_BUILD COMMAND ${CMAKE_COMMAND} -E cmake_echo_color --cyan "Firmware has been built for Raspberry Pi Pico2 or Pico2-W.")
+ elseif(${BOARD} STREQUAL WS2040ZERO)
+    add_compile_definitions(${PROJECT} PRIVATE MISTLE_BOARD=2)
+diff --git a/src/rp2040/lwipopts.h b/src/rp2040/lwipopts.h
+index 3290aa3..29d9ce2 100644
+--- a/src/rp2040/lwipopts.h
++++ b/src/rp2040/lwipopts.h
+@@ -21,7 +21,7 @@
+ #define MAX_CONCURRENT_CX_HINT      6
+ #endif
+ 
+-#define NUM_SERVER_HINT             4
++#define NUM_SERVER_HINT             5   // FTP, Telnet, HTTP + FTP-Passiv
+ 
+ // allow override in some examples
+ #ifndef LWIP_SOCKET
+@@ -47,8 +47,8 @@
+ #define TCP_SND_QUEUELEN            ((4 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
+ #define TCP_LISTEN_BACKLOG          1
+ #define MEMP_NUM_TCP_SEG            32
+-#define MEMP_NUM_NETCONN            8
+-#define MEMP_NUM_TCP_PCB            (MAX_CONCURRENT_CX_HINT)
++#define MEMP_NUM_NETCONN            10  // +2 fuer den Webserver
++#define MEMP_NUM_TCP_PCB            (MAX_CONCURRENT_CX_HINT + 2)
+ #define MEMP_NUM_TCP_PCB_LISTEN     (NUM_SERVER_HINT)
+ 
+ #define LWIP_NETIF_STATUS_CALLBACK  1
+diff --git a/src/rp2040/mcu_hw.c b/src/rp2040/mcu_hw.c
+index 4009846..8a62a40 100644
+--- a/src/rp2040/mcu_hw.c
++++ b/src/rp2040/mcu_hw.c
+@@ -65,6 +65,10 @@ UsbGamepadMap data_frog_pc07 =
+     0, 0, 0, 0
+   };
+     
++#ifdef ENABLE_PS2_KBD
++#include "ps2kbd.h"
++#endif
++
+ #if MISTLE_BOARD == 0
+ #warning "Building for Raspberry Pi Pico or Pico-W"
+ #elif MISTLE_BOARD == 1
+@@ -232,6 +236,10 @@ static void pio_usb_task(__attribute__((unused)) void *parms) {
+       usb_jtag_poll();
+ #endif
+     }
++#ifdef ENABLE_PS2_KBD
++    // PS/2-Bytes im selben Kontext wie USB-HID verarbeiten
++    ps2kbd_poll();
++#endif
+     vTaskDelay(pdMS_TO_TICKS(1));
+   }
+ }
+@@ -691,6 +699,11 @@ void mcu_hw_spi_init(void) {
+   gpio_set_dir(SPI_IRQ_PIN, GPIO_IN);
+   gpio_pull_up(SPI_IRQ_PIN);
+   gpio_add_raw_irq_handler(SPI_IRQ_PIN, irq_handler);  
++
++#ifdef ENABLE_PS2_KBD
++  // PS/2-Tastatur direkt am Pico
++  ps2kbd_init();
++#endif
+ }
+ 
+ void mcu_hw_irq_ack(void) {
+diff --git a/src/rp2040/ps2kbd.c b/src/rp2040/ps2kbd.c
+new file mode 100644
+index 0000000..a453c9c
+--- /dev/null
++++ b/src/rp2040/ps2kbd.c
+@@ -0,0 +1,613 @@
++/*
++ * ps2kbd.c - PS/2-Tastatur direkt am RP2040 (FPGA-Companion)
++ *
++ * Version 1.2.0
++ *
++ * Funktionsweise:
++ *  - GPIO-IRQ auf fallende CLK-Flanke:
++ *      Empfang: 11-Bit-Frames (Start, 8 Daten LSB first, ungerade Parität, Stop)
++ *      Senden : Host-zu-Tastatur-Übertragung (für den LED-Befehl 0xED)
++ *  - Bytes landen in einem lock-freien Ringpuffer (ISR -> Task)
++ *  - ps2kbd_poll() (USB-Task-Kontext):
++ *      * dekodiert Scancode-Set 2, pflegt die HID-Bitmap und ruft
++ *        kbd_parse_usage_state() auf (Make/Break, OSD-Hotkey wie bei USB)
++ *      * Sondertasten: Reset, OSD, Lautstärke, Disk-Wechsel
++ *      * Tastatur-LEDs: Power und HDD vom Tang (GP8/GP9), Caps lokal
++ *      * meldet unbekannte Tasten im Log (Telnet/UART)
++ *
++ * Kein PIO: Am Pico W belegen PIO-USB und der CYW43 bereits PIO-Ressourcen.
++ *
++ * Changelog:
++ *   1.2.0  HP-Tasten: E0 4B = OSD (F12), E0 33/34/3B/2B = Disk 1-4,
++ *          E0 1C = Festplatten-Auswahl (DH0) direkt im OSD
++ *   1.1.3  HP-Taste E0 42 (runder Knopf) = Reset
++ *   1.1.2  Power-LED leuchtet dauerhaft, solange das System läuft
++ *          (PS2_POWER_MODE 1 = wie Amiga-Power-LED/Audiofilter)
++ *   1.1.1  LED-Diagnose im Log, kein dauerhafter Abbruch mehr nach Fehlern
++ *          (neuer Versuch alle 2 s), Pegel von GP8/GP9 werden gemeldet
++ *   1.1.0  Senden an die Tastatur, LEDs, Sondertasten, Log unbekannter Tasten
++ *   1.0.0  Erste Version
++ */
++
++#include <string.h>
++#include <strings.h>
++#include <stdio.h>
++#include <ctype.h>
++#include "pico/stdlib.h"
++#include "hardware/gpio.h"
++#include "hardware/irq.h"
++#include "hardware/sync.h"
++
++#include "FreeRTOS.h"
++#include "task.h"
++
++#include "ps2kbd.h"
++#include "../hid.h"
++#include "../debug.h"
++#include "../menu.h"
++#include "../sdc.h"
++#include "../config.h"
++#include "../sysctrl.h"
++
++// ------------------------------------------------------------------
++// Ringpuffer ISR -> Task (ein Erzeuger, ein Verbraucher)
++// ------------------------------------------------------------------
++#define RB_SIZE 64                      // Zweierpotenz
++static volatile uint8_t rb_buf[RB_SIZE];
++static volatile uint8_t rb_head = 0;    // nur ISR schreibt
++static volatile uint8_t rb_tail = 0;    // nur Task schreibt
++
++// Empfangszustand der ISR
++static volatile uint16_t frame = 0;
++static volatile uint8_t  bitcnt = 0;
++static volatile uint32_t last_edge_us = 0;
++static volatile uint32_t err_cnt = 0;
++static volatile bool     seen = false;
++
++// Sendezustand (Host -> Tastatur)
++static volatile bool     tx_mode = false;
++static volatile uint16_t tx_frame = 0;   // Bit 0-7 Daten, 8 Parität, 9 Stop
++static volatile uint8_t  tx_bit = 0;
++static volatile int8_t   tx_result = 0;  // 0 läuft/keins, 1 ok, -1 Fehler
++static uint32_t          tx_t0 = 0;
++
++// Max. Bitabstand ~100 us; längere Pause => Frame neu synchronisieren
++#define PS2_BIT_TIMEOUT_US 500
++#define PS2_TX_TIMEOUT_US  25000
++
++// Open-Drain nachbilden: 0 = aktiv Low treiben, 1 = loslassen (Pull-up)
++static inline void line_set(uint pin, bool level) {
++  if(level) gpio_set_dir(pin, GPIO_IN);
++  else { gpio_put(pin, 0); gpio_set_dir(pin, GPIO_OUT); }
++}
++
++static void __not_in_flash_func(ps2_irq_handler)(void) {
++  if(!(gpio_get_irq_event_mask(PS2_CLK_PIN) & GPIO_IRQ_EDGE_FALL))
++    return;
++  gpio_acknowledge_irq(PS2_CLK_PIN, GPIO_IRQ_EDGE_FALL);
++
++  // ---- Senden: bei jeder fallenden Flanke das nächste Bit anlegen ----
++  if(tx_mode) {
++    if(tx_bit < 10) {                    // 8 Daten, Parität, Stop
++      line_set(PS2_DATA_PIN, (tx_frame >> tx_bit) & 1);
++      tx_bit++;
++    } else {                             // 11. Takt: ACK der Tastatur
++      tx_result = gpio_get(PS2_DATA_PIN) ? -1 : 1;
++      line_set(PS2_DATA_PIN, 1);
++      tx_mode = false;
++      bitcnt = 0;
++      frame = 0;
++      last_edge_us = time_us_32();
++    }
++    return;
++  }
++
++  // ---- Empfang ----
++  uint32_t now = time_us_32();
++  if(bitcnt && (now - last_edge_us) > PS2_BIT_TIMEOUT_US) {
++    bitcnt = 0;   // abgebrochenen Frame verwerfen
++    frame = 0;
++  }
++  last_edge_us = now;
++
++  // DATA ist bei fallender CLK-Flanke gültig
++  if(gpio_get(PS2_DATA_PIN))
++    frame |= (1u << bitcnt);
++  bitcnt++;
++
++  if(bitcnt < 11) return;
++
++  uint16_t f = frame;
++  bitcnt = 0;
++  frame = 0;
++
++  uint8_t data = (f >> 1) & 0xFF;
++  bool start  = f & 0x001;
++  bool parity = (f >> 9) & 1;
++  bool stop   = (f >> 10) & 1;
++  bool odd = (__builtin_popcount(data) + parity) & 1;
++
++  if(start || !stop || !odd) {
++    err_cnt++;
++    return;
++  }
++
++  uint8_t next = (rb_head + 1) & (RB_SIZE - 1);
++  if(next != rb_tail) {
++    rb_buf[rb_head] = data;
++    rb_head = next;
++  }
++  seen = true;
++}
++
++static bool rb_pop(uint8_t *b) {
++  if(rb_tail == rb_head) return false;
++  *b = rb_buf[rb_tail];
++  rb_tail = (rb_tail + 1) & (RB_SIZE - 1);
++  return true;
++}
++
++// Byte an die Tastatur senden (nicht blockierend bis auf 120 us)
++static void ps2_tx_start(uint8_t b) {
++  uint8_t p = (__builtin_popcount(b) & 1) ? 0 : 1;   // ungerade Parität
++  tx_frame = (uint16_t)b | ((uint16_t)p << 8) | (1u << 9);
++  tx_bit = 0;
++  tx_result = 0;
++
++  gpio_set_irq_enabled(PS2_CLK_PIN, GPIO_IRQ_EDGE_FALL, false);
++  line_set(PS2_CLK_PIN, 0);              // Sendewunsch: CLK >= 100 us Low
++  busy_wait_us_32(120);
++  line_set(PS2_DATA_PIN, 0);             // Startbit
++  tx_mode = true;
++  gpio_acknowledge_irq(PS2_CLK_PIN, GPIO_IRQ_EDGE_FALL);
++  gpio_set_irq_enabled(PS2_CLK_PIN, GPIO_IRQ_EDGE_FALL, true);
++  line_set(PS2_CLK_PIN, 1);              // CLK freigeben, Tastatur taktet
++  tx_t0 = time_us_32();
++}
++
++static void ps2_tx_abort(void) {
++  tx_mode = false;
++  line_set(PS2_DATA_PIN, 1);
++  line_set(PS2_CLK_PIN, 1);
++  bitcnt = 0;
++  frame = 0;
++  tx_result = -1;
++}
++
++// ------------------------------------------------------------------
++// Scancode-Set 2 -> HID-Usage
++// 0xE0..0xE7 = HID-Modifier (LCtrl, LShift, LAlt, LGUI, RCtrl, RShift, RAlt, RGUI)
++// ------------------------------------------------------------------
++static const uint8_t set2_to_hid[0x84] = {
++  [0x01]=0x42, [0x03]=0x3E, [0x04]=0x3C, [0x05]=0x3A, [0x06]=0x3B, [0x07]=0x45,
++  [0x09]=0x43, [0x0A]=0x41, [0x0B]=0x3F, [0x0C]=0x3D, [0x0D]=0x2B, [0x0E]=0x35,
++  [0x11]=0xE2, [0x12]=0xE1, [0x14]=0xE0, [0x15]=0x14, [0x16]=0x1E,
++  [0x1A]=0x1D, [0x1B]=0x16, [0x1C]=0x04, [0x1D]=0x1A, [0x1E]=0x1F,
++  [0x21]=0x06, [0x22]=0x1B, [0x23]=0x07, [0x24]=0x08, [0x25]=0x21, [0x26]=0x20,
++  [0x29]=0x2C, [0x2A]=0x19, [0x2B]=0x09, [0x2C]=0x17, [0x2D]=0x15, [0x2E]=0x22,
++  [0x31]=0x11, [0x32]=0x05, [0x33]=0x0B, [0x34]=0x0A, [0x35]=0x1C, [0x36]=0x23,
++  [0x3A]=0x10, [0x3B]=0x0D, [0x3C]=0x18, [0x3D]=0x24, [0x3E]=0x25,
++  [0x41]=0x36, [0x42]=0x0E, [0x43]=0x0C, [0x44]=0x12, [0x45]=0x27, [0x46]=0x26,
++  [0x49]=0x37, [0x4A]=0x38, [0x4B]=0x0F, [0x4C]=0x33, [0x4D]=0x13, [0x4E]=0x2D,
++  [0x52]=0x34, [0x54]=0x2F, [0x55]=0x2E,
++  [0x58]=0x39, [0x59]=0xE5, [0x5A]=0x28, [0x5B]=0x30,
++#if PS2_ISO_LAYOUT
++  [0x5D]=0x32,   // ISO: # ' (Non-US #)
++#else
++  [0x5D]=0x31,   // US:  \ |
++#endif
++  [0x61]=0x64,   // ISO: < > |
++  [0x66]=0x2A,
++  [0x69]=0x59, [0x6B]=0x5C, [0x6C]=0x5F,
++  [0x70]=0x62, [0x71]=0x63, [0x72]=0x5A, [0x73]=0x5D, [0x74]=0x5E, [0x75]=0x60,
++  [0x76]=0x29, [0x77]=0x53, [0x78]=0x44, [0x79]=0x57, [0x7A]=0x5B, [0x7B]=0x56,
++  [0x7C]=0x55, [0x7D]=0x61, [0x7E]=0x47,
++  [0x83]=0x40,
++};
++
++static uint8_t set2_ext_to_hid(uint8_t sc) {
++  switch(sc) {
++    case 0x11: return 0xE6; // RAlt / AltGr
++    case 0x14: return 0xE4; // RCtrl
++    case 0x1F: return 0xE3; // LGUI
++    case 0x27: return 0xE7; // RGUI
++    case 0x2F: return 0x65; // Menu/Application
++    case 0x4A: return 0x54; // KP /
++    case 0x5A: return 0x58; // KP Enter
++    case 0x69: return 0x4D; // End
++    case 0x6B: return 0x50; // Left
++    case 0x6C: return 0x4A; // Home
++    case 0x70: return 0x49; // Insert
++    case 0x71: return 0x4C; // Delete
++    case 0x72: return 0x51; // Down
++    case 0x74: return 0x4F; // Right
++    case 0x75: return 0x52; // Up
++    case 0x7A: return 0x4E; // Page Down
++    case 0x7C: return 0x46; // Print Screen (E0 12 E0 7C, E0 12 wird ignoriert)
++    case 0x7D: return 0x4B; // Page Up
++    default:   return 0x00; // inkl. "Fake-Shifts" E0 12 / E0 59
++  }
++}
++
++// ------------------------------------------------------------------
++// Sondertasten
++// Standard-Multimedia-Codes (Microsoft-Belegung). HP-Tasten können
++// abweichen: unbekannte Tasten erscheinen im Log als
++//   "PS2: Taste ohne Belegung: E0 xx"
++// und werden hier eingetragen.
++// ------------------------------------------------------------------
++enum { SK_RESET = 1, SK_OSD, SK_VOL_UP, SK_VOL_DOWN, SK_MUTE, SK_DISK, SK_FSEL };
++
++typedef struct {
++  uint8_t ext;      // 1 = mit E0-Präfix
++  uint8_t code;     // Scancode Set 2
++  uint8_t action;
++  uint8_t param;    // bei SK_DISK: Diskettennummer
++  const char *name;
++} special_key_t;
++
++static const special_key_t special_keys[] = {
++  { 1, 0x42, SK_RESET,    0, "HP-Rund" },   // HP-Tastatur, runder Knopf
++  { 1, 0x37, SK_RESET,    0, "Power"  },
++  { 1, 0x3F, SK_RESET,    0, "Sleep"  },
++  { 1, 0x5E, SK_RESET,    0, "Wake"   },
++  { 1, 0x23, SK_MUTE,     0, "Stumm"  },
++  { 1, 0x21, SK_VOL_DOWN, 0, "Leiser" },
++  { 1, 0x32, SK_VOL_UP,   0, "Lauter" },
++  { 1, 0x3A, SK_OSD,      0, "WWW"    },
++  { 1, 0x4B, SK_OSD,      0, "Menue"  },   // OSD wie F12
++  { 1, 0x33, SK_DISK,     1, "Disk 1" },
++  { 1, 0x34, SK_DISK,     2, "Disk 2" },
++  { 1, 0x3B, SK_DISK,     3, "Disk 3" },
++  { 1, 0x2B, SK_DISK,     4, "Disk 4" },
++  { 1, 0x1C, SK_FSEL,     PS2_HDD_DRIVE, "HDD-Menue" },   // Auswahl DH0:
++  // Platzhalter für die HP-Tasten 1-5 (Codes aus dem Log eintragen):
++  // { 1, 0x??, SK_DISK, 1, "Disk 1" },
++};
++#define SPECIAL_COUNT (sizeof(special_keys) / sizeof(special_keys[0]))
++
++#define PS2_VOL_VAR  'A'   // Lautstärke-Variable der Core-Konfiguration
++#define PS2_VOL_MAX  4     // NanoMig: 0=Mute .. 4=100%
++
++// ------------------------------------------------------------------
++// Tastaturzustand
++// ------------------------------------------------------------------
++static struct hid_kbd_state_S kbd_state;
++static uint8_t keys[32];
++static uint8_t modifiers = 0;
++
++static bool    pfx_e0 = false;
++static bool    pfx_f0 = false;
++static uint8_t skip   = 0;     // Restbytes der Pause-Sequenz
++static uint32_t sk_down = 0;   // gedrückte Sondertasten (Bit je Tabelleneintrag)
++static uint16_t unknown_last = 0xFFFF;
++static bool    caps_on = false;
++static bool    kbd_ready = false;
++
++// LED-Zustand
++enum { LS_IDLE, LS_WAIT_ACK_CMD, LS_WAIT_ACK_VAL };
++static uint8_t  led_state = LS_IDLE;
++static uint8_t  led_sent = 0xFF;      // 0xFF = unbekannt -> neu senden
++static uint8_t  led_pending = 0;
++static uint32_t led_deadline = 0;
++static uint32_t led_last = 0;
++static uint8_t  led_fail = 0;
++static bool     got_ack = false, got_resend = false;
++static uint32_t hdd_until = 0;
++
++static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
++
++static void push_state(void) {
++  kbd_parse_usage_state(&kbd_state, modifiers, keys);
++}
++
++static void set_key(uint8_t hid, bool pressed) {
++  if(!hid) return;
++
++  if(hid >= 0xE0 && hid <= 0xE7) {
++    uint8_t bit = 1u << (hid - 0xE0);
++    uint8_t m = pressed ? (modifiers | bit) : (modifiers & ~bit);
++    if(m == modifiers) return;           // Typematic-Wiederholung ignorieren
++    modifiers = m;
++  } else {
++    uint8_t mask = 1u << (hid & 7);
++    bool was = keys[hid >> 3] & mask;
++    if(was == pressed) return;           // Typematic-Wiederholung ignorieren
++    if(pressed) keys[hid >> 3] |= mask;
++    else        keys[hid >> 3] &= ~mask;
++    if(hid == 0x39 && pressed) caps_on = !caps_on;   // Caps-Lock-LED
++  }
++  push_state();
++}
++
++/* ---- Aktionen der Sondertasten ---------------------------------------- */
++static int volume_get(void) {
++  for(menu_variable_t *v = menu_get_variables(); v; v = v->next)
++    if(v->id == PS2_VOL_VAR) return v->value;
++  return -1;
++}
++
++static void volume_change(int action) {
++  static int8_t before_mute = 2;
++  int v = volume_get();
++  if(v < 0) { debugf("PS2: Core hat keine Lautstärke-Einstellung"); return; }
++  if(action == SK_VOL_UP   && v < PS2_VOL_MAX) v++;
++  if(action == SK_VOL_DOWN && v > 0)           v--;
++  if(action == SK_MUTE) {
++    if(v > 0) { before_mute = (int8_t)v; v = 0; }
++    else      v = before_mute;
++  }
++  menu_set_value(PS2_VOL_VAR, (int8_t)v);
++  debugf("PS2: Lautstärke %d", v);
++}
++
++static void core_reset(void) {
++  config_action_t *a = config_get_action("reset");
++  if(a) sys_run_action(a);
++  else {
++    sys_set_val('R', 1);
++    vTaskDelay(pdMS_TO_TICKS(20));
++    sys_set_val('R', 0);
++  }
++  debugf("PS2: Reset");
++}
++
++// Im Dateinamen von DF0: "Disk N" (auch "Disk_N", "DiskN", "Disk-N")
++// durch die gewünschte Nummer ersetzen und die Datei einlegen.
++static void disk_swap(int n) {
++  char *cur = sdc_get_image_name(0);
++  if(!cur) { debugf("PS2: DF0 ist leer"); return; }
++
++  char name[256];
++  snprintf(name, sizeof(name), "%s", cur);
++  char *p = NULL;
++  for(char *s = name; *s; s++)
++    if(!strncasecmp(s, "disk", 4)) p = s + 4;     // letztes Vorkommen
++  if(!p) { debugf("PS2: kein 'Disk N' im Namen %s", cur); return; }
++  while(*p == ' ' || *p == '_' || *p == '-') p++;
++  if(!isdigit((unsigned char)*p)) { debugf("PS2: kein 'Disk N' im Namen %s", cur); return; }
++  char *q = p;
++  while(isdigit((unsigned char)*q)) q++;
++
++  char newname[256];
++  snprintf(newname, sizeof(newname), "%.*s%d%s", (int)(p - name), name, n, q);
++  if(!strcmp(newname, cur)) return;
++
++  char full[320];
++  char *cwd = sdc_get_cwd(0);
++  snprintf(full, sizeof(full), "%s/%s", cwd ? cwd : CARD_MOUNTPOINT, newname);
++  FILINFO fno;
++  sdc_lock();
++  FRESULT r = f_stat(full, &fno);
++  sdc_unlock();
++  if(r != FR_OK) { debugf("PS2: %s nicht gefunden", newname); return; }
++
++  if(sdc_image_open(0, newname) == 0) debugf("PS2: DF0 <- %s", newname);
++  else                                 debugf("PS2: Einlegen von %s fehlgeschlagen", newname);
++}
++
++static void special_do(const special_key_t *k) {
++  debugf("PS2: Sondertaste %s", k->name);
++  switch(k->action) {
++    case SK_RESET:    core_reset(); break;
++    case SK_OSD:      set_key(0x45, true); set_key(0x45, false); break;   // wie F12
++    case SK_VOL_UP:
++    case SK_VOL_DOWN:
++    case SK_MUTE:     volume_change(k->action); break;
++#if PS2_DISK_KEY_MODE == 1
++    case SK_DISK:     menu_open_fileselector(k->param - 1); break;   // DF0..DF3-Auswahl
++#else
++    case SK_DISK:     disk_swap(k->param); break;                    // "Disk N" in DF0
++#endif
++    case SK_FSEL:     menu_open_fileselector(k->param); break;
++  }
++}
++
++static int special_find(bool ext, uint8_t code) {
++  for(unsigned i = 0; i < SPECIAL_COUNT; i++)
++    if(special_keys[i].ext == ext && special_keys[i].code == code) return (int)i;
++  return -1;
++}
++
++/* ---- Byte-Auswertung -------------------------------------------------- */
++static void handle_byte(uint8_t b) {
++  if(skip) { skip--; return; }
++
++  switch(b) {
++    case 0xAA:                 // BAT ok (Tastatur eingeschaltet/Reset)
++      debugf("PS2: Tastatur erkannt (BAT 0xAA)");
++      memset(keys, 0, sizeof(keys));
++      modifiers = 0;
++      push_state();
++      pfx_e0 = pfx_f0 = false;
++      kbd_ready = true;
++      led_sent = 0xFF;         // LEDs neu setzen
++      led_fail = 0;
++      led_state = LS_IDLE;
++      return;
++    case 0xFA: got_ack = true;    pfx_e0 = pfx_f0 = false; return;   // ACK
++    case 0xFE: got_resend = true; pfx_e0 = pfx_f0 = false; return;   // Resend
++    case 0x00: case 0xFF:      // Puffer-Überlauf / Fehler
++    case 0xEE: case 0xFC:      // Echo / BAT-Fehler
++      pfx_e0 = pfx_f0 = false;
++      return;
++    case 0xE0: pfx_e0 = true; return;
++    case 0xF0: pfx_f0 = true; return;
++    case 0xE1:                 // Pause: E1 14 77 E1 F0 14 F0 77 (kein Break)
++      skip = 7;
++      set_key(0x48, true);
++      set_key(0x48, false);
++      pfx_e0 = pfx_f0 = false;
++      return;
++  }
++
++  bool ext = pfx_e0, brk = pfx_f0;
++  pfx_e0 = pfx_f0 = false;
++  kbd_ready = true;
++
++  // Sondertasten zuerst
++  int sk = special_find(ext, b);
++  if(sk >= 0) {
++    uint32_t bit = 1u << sk;
++    if(!brk && !(sk_down & bit)) { sk_down |= bit; special_do(&special_keys[sk]); }
++    if(brk) sk_down &= ~bit;
++    return;
++  }
++
++  uint8_t hid = ext ? set2_ext_to_hid(b) : (b < sizeof(set2_to_hid) ? set2_to_hid[b] : 0);
++  if(!hid) {
++    bool fake_shift = ext && (b == 0x12 || b == 0x59);
++    uint16_t id = (uint16_t)(ext ? 0xE000 : 0) | b;
++    if(!fake_shift && !brk && unknown_last != id) {
++      debugf("PS2: Taste ohne Belegung: %s%02X", ext ? "E0 " : "", b);
++      unknown_last = id;
++    }
++    if(brk && unknown_last == id) unknown_last = 0xFFFF;
++    return;
++  }
++  set_key(hid, !brk);
++}
++
++/* ---- LEDs ------------------------------------------------------------- */
++static void led_fail_step(uint32_t now, const char *why) {
++  led_state = LS_IDLE;
++  led_last = now;
++  led_fail++;
++  debugf("PS2: LED-Befehl fehlgeschlagen (%s), Versuch %u", why, led_fail);
++}
++
++static const char *fail_reason(void) {
++  if(got_resend)    return "Tastatur verlangt Wiederholung";
++  if(tx_result < 0) return "Senden gescheitert, kein ACK-Bit";
++  return "keine Antwort 0xFA";
++}
++
++static void led_poll(void) {
++  uint32_t now = now_ms();
++
++  if(tx_mode && (time_us_32() - tx_t0) > PS2_TX_TIMEOUT_US) {
++    ps2_tx_abort();
++    debugf("PS2: Senden abgebrochen (Timeout)");
++  }
++
++  // Pegel der LED-Eingänge melden (Diagnose)
++  static int8_t pwr_last = -1;
++  static uint32_t hdd_logged = 0;
++  int8_t pwr_now = gpio_get(PS2_LED_PWR_PIN) ? 0 : 1;
++  if(pwr_now != pwr_last) {
++    debugf("PS2: Power-Signal (GP%d) %s", PS2_LED_PWR_PIN, pwr_now ? "AN" : "aus");
++    pwr_last = pwr_now;
++  }
++  if(!gpio_get(PS2_LED_HDD_PIN) && (now - hdd_logged) > 5000) {
++    debugf("PS2: HDD-Zugriff erkannt (GP%d)", PS2_LED_HDD_PIN);
++    hdd_logged = now;
++  }
++
++  // alle 15 s eine Statuszeile (Diagnose, auch nach späterem Telnet-Verbinden)
++  static uint32_t status_last = 0;
++  if(now - status_last > 15000) {
++    status_last = now;
++    debugf("PS2: Status: Tastatur %s, Power-Signal %s, LEDs gesendet 0x%02X, Fehler %u",
++           kbd_ready ? "bereit" : "nicht gemeldet", pwr_now ? "AN" : "aus",
++           led_sent, led_fail);
++  }
++
++  // gewünschten LED-Zustand bestimmen
++  if(!gpio_get(PS2_LED_HDD_PIN)) hdd_until = now + PS2_HDD_HOLD_MS;
++  uint8_t want = 0;
++#if PS2_POWER_MODE
++  if(pwr_now)                            want |= PS2_LED_FOR_POWER;   // wie Amiga (Audiofilter)
++#else
++  want |= PS2_LED_FOR_POWER;                                         // System läuft
++#endif
++  if((int32_t)(hdd_until - now) > 0)     want |= PS2_LED_FOR_HDD;
++  if(caps_on)                            want |= PS2_LED_FOR_CAPS;
++
++  switch(led_state) {
++    case LS_IDLE:
++      // nach 5 Fehlern nur noch alle 2 s ein neuer Versuch
++      if(kbd_ready && !tx_mode && want != led_sent &&
++         (now - led_last) >= (led_fail >= 5 ? 2000u : 30u)) {
++        led_pending = want;
++        got_ack = got_resend = false;
++        ps2_tx_start(0xED);
++        led_state = LS_WAIT_ACK_CMD;
++        led_deadline = now + 40;
++      }
++      break;
++
++    case LS_WAIT_ACK_CMD:
++      if(got_ack && !tx_mode) {
++        got_ack = false;
++        ps2_tx_start(led_pending);
++        led_state = LS_WAIT_ACK_VAL;
++        led_deadline = now + 40;
++      } else if(got_resend || tx_result < 0 || (int32_t)(now - led_deadline) > 0) {
++        led_fail_step(now, fail_reason());
++      }
++      break;
++
++    case LS_WAIT_ACK_VAL:
++      if(got_ack) {
++        got_ack = false;
++        if(led_fail || led_sent == 0xFF)
++          debugf("PS2: LEDs gesetzt (0x%02X)", led_pending);
++        led_sent = led_pending;
++        led_state = LS_IDLE;
++        led_last = now;
++        led_fail = 0;
++      } else if(got_resend || tx_result < 0 || (int32_t)(now - led_deadline) > 0) {
++        led_fail_step(now, fail_reason());
++      }
++      break;
++  }
++}
++
++// ------------------------------------------------------------------
++// Öffentliche Funktionen
++// ------------------------------------------------------------------
++void ps2kbd_init(void) {
++  debugf("PS2: v1.2.0 CLK=GP%d DATA=GP%d LED-Eingänge Power=GP%d HDD=GP%d",
++         PS2_CLK_PIN, PS2_DATA_PIN, PS2_LED_PWR_PIN, PS2_LED_HDD_PIN);
++
++  memset(&kbd_state, 0, sizeof(kbd_state));
++  memset(keys, 0, sizeof(keys));
++
++  // CLK/DATA: Open-Drain, Pull-ups sitzen auf dem BSS138-Modul
++  gpio_init(PS2_CLK_PIN);
++  gpio_set_dir(PS2_CLK_PIN, GPIO_IN);
++  gpio_pull_up(PS2_CLK_PIN);
++  gpio_init(PS2_DATA_PIN);
++  gpio_set_dir(PS2_DATA_PIN, GPIO_IN);
++  gpio_pull_up(PS2_DATA_PIN);
++
++  // LED-Eingänge vom Tang (Low-aktiv); offen = Pull-up = LED aus
++  gpio_init(PS2_LED_PWR_PIN);
++  gpio_set_dir(PS2_LED_PWR_PIN, GPIO_IN);
++  gpio_pull_up(PS2_LED_PWR_PIN);
++  gpio_init(PS2_LED_HDD_PIN);
++  gpio_set_dir(PS2_LED_HDD_PIN, GPIO_IN);
++  gpio_pull_up(PS2_LED_HDD_PIN);
++
++  gpio_add_raw_irq_handler(PS2_CLK_PIN, ps2_irq_handler);
++  gpio_set_irq_enabled(PS2_CLK_PIN, GPIO_IRQ_EDGE_FALL, true);
++  irq_set_enabled(IO_IRQ_BANK0, true);
++}
++
++void ps2kbd_poll(void) {
++  uint8_t b;
++  while(rb_pop(&b))
++    handle_byte(b);
++
++  led_poll();
++
++  static uint32_t last_err = 0;
++  if(err_cnt != last_err) {
++    debugf("PS2: Frame-Fehler gesamt: %lu", (unsigned long)err_cnt);
++    last_err = err_cnt;
++  }
++}
++
++bool ps2kbd_present(void) {
++  return seen;
++}
+diff --git a/src/rp2040/ps2kbd.h b/src/rp2040/ps2kbd.h
+new file mode 100644
+index 0000000..2079d58
+--- /dev/null
++++ b/src/rp2040/ps2kbd.h
+@@ -0,0 +1,82 @@
++/*
++ * ps2kbd.h - PS/2-Tastatur direkt am RP2040 (FPGA-Companion)
++ *
++ * Version 1.2.0
++ *
++ * Changelog:
++ *   1.2.0  E0 4B = OSD, E0 33/34/3B/2B = Disk 1-4, E0 1C = HDD-Auswahl
++ *   1.1.3  HP-Taste E0 42 = Reset
++ *   1.1.2  Power-LED dauerhaft an (PS2_POWER_MODE)
++ *   1.1.1  LED-Diagnose, regelmäßige Neuversuche
++ *   1.1.0  Senden an die Tastatur (LED-Befehl 0xED), Tastatur-LEDs für
++ *          Power/HDD/Caps, Sondertasten (Reset, OSD, Lautstärke,
++ *          Disk-Wechsel), Log unbekannter Tasten
++ *   1.0.0  Erste Version: Empfang per GPIO-IRQ, Set-2 -> HID,
++ *          Einspeisung über kbd_parse_usage_state()
++ */
++
++#ifndef PS2KBD_H
++#define PS2KBD_H
++
++#define PS2KBD_VERSION "1.2.0"     // für Statusanzeige (Webserver)
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* ---- Pinbelegung Pico ------------------------------------------------ */
++#ifndef PS2_CLK_PIN
++#define PS2_CLK_PIN   10   // PS/2 CLK  (über BSS138 Kanal 1)
++#endif
++#ifndef PS2_DATA_PIN
++#define PS2_DATA_PIN  11   // PS/2 DATA (über BSS138 Kanal 2)
++#endif
++// LED-Signale vom Tang (3,3 V, Low-aktiv, direkt verbinden)
++#ifndef PS2_LED_PWR_PIN
++#define PS2_LED_PWR_PIN  8 // Pico GP8 <- Tang Pin 15 (L6, Power-LED)
++#endif
++#ifndef PS2_LED_HDD_PIN
++#define PS2_LED_HDD_PIN  9 // Pico GP9 <- Tang Pin 17 (L15, HDD-LED)
++#endif
++
++/* ---- Zuordnung der Tastatur-LEDs -------------------------------------- */
++// PS/2-LED-Bits: 0 = Rollen, 1 = Num ("1"), 2 = Caps ("A")
++#define PS2_LEDBIT_SCROLL 0x01
++#define PS2_LEDBIT_NUM    0x02
++#define PS2_LEDBIT_CAPS   0x04
++
++#ifndef PS2_LED_FOR_POWER
++#define PS2_LED_FOR_POWER PS2_LEDBIT_NUM     // LED "1"
++#endif
++#ifndef PS2_LED_FOR_HDD
++#define PS2_LED_FOR_HDD   PS2_LEDBIT_SCROLL  // LED "Rollen"
++#endif
++#ifndef PS2_LED_FOR_CAPS
++#define PS2_LED_FOR_CAPS  PS2_LEDBIT_CAPS    // LED "A"
++#endif
++#define PS2_HDD_HOLD_MS   120
++// Power-LED: 0 = leuchtet immer, solange das System läuft
++//            1 = folgt der Amiga-Power-LED (Tang Pin 15, geht bei
++//                abgeschaltetem Audiofilter aus, z. B. unter WHDLoad)
++#ifndef PS2_POWER_MODE
++#define PS2_POWER_MODE    0
++#endif   // HDD-LED nach Zugriff mindestens so lange an
++
++/* ---- Tastaturlayout --------------------------------------------------- */
++// 1 = deutsche/ISO-Tastatur (#-Taste -> HID 0x32), 0 = US (\ -> HID 0x31)
++#ifndef PS2_ISO_LAYOUT
++#define PS2_ISO_LAYOUT 1
++#endif
++
++void ps2kbd_init(void);   // einmalig aus mcu_hw_spi_init() aufrufen
++void ps2kbd_poll(void);   // zyklisch aus dem USB-Task aufrufen
++bool ps2kbd_present(void);// true, sobald Daten empfangen wurden
++
++// Disk-Tasten (E0 33/34/3B/2B):
++//   0 = in DF0 die Datei mit "Disk 1..4" im Namen einlegen (Diskwechsel)
++//   1 = OSD-Auswahl für DF0..DF3 öffnen
++#define PS2_DISK_KEY_MODE  0
++
++// Laufwerksindex der Festplatte (NanoMig: "Harddisk DH0:" = 4)
++#define PS2_HDD_DRIVE      4
++
++#endif // PS2KBD_H

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FPGA-Companion</title>
+<style>
+:root{--bg:#f2f4f3;--p:#fff;--t:#17201c;--m:#5d6a64;--l:#d4dcd8;--a:#1f6f4a;--w:#a33b2b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#111614;--p:#19211d;--t:#e4ebe7;--m:#98a69f;--l:#2d3934;--a:#5cc48f;--w:#ef8a78;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:16px;display:grid;gap:14px}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 8px}
+section{background:var(--p);border:1px solid var(--l);border-radius:8px;padding:14px}
+.st{display:flex;flex-wrap:wrap;gap:6px 18px;color:var(--m);font-size:13px}.st b{color:var(--t);font-weight:600}
+table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid var(--l);vertical-align:middle}
+tr:last-child td{border-bottom:0}.r{text-align:right;white-space:nowrap}.mono{font-family:ui-monospace,monospace;font-size:13px}
+.dim{color:var(--m)}a{color:var(--a);text-decoration:none}a:hover{text-decoration:underline}
+button,select{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--l);border-radius:6px;background:var(--p);color:var(--t);cursor:pointer}
+button:hover{border-color:var(--a)}button.w{color:var(--w)}button.pri{background:var(--a);color:#fff;border-color:var(--a)}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.crumb{font-family:ui-monospace,monospace;font-size:13px}
+#drop{border:2px dashed var(--l);border-radius:8px;padding:12px;text-align:center;color:var(--m);margin-top:10px}
+#drop.on{border-color:var(--a);color:var(--a)}
+#msg{min-height:20px;font-size:13px}#msg.err{color:var(--w)}
+progress{width:100%;height:8px}
+</style>
+</head>
+<body>
+<main>
+<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim">Code und Design by Jens aus OWL</span><span style="flex:1"></span><button class="w" id="rst">Reset</button></header>
+<section><div class="st" id="st">Lade Status …</div></section>
+<section><h2>Laufwerke</h2><table id="drv"></table><div class="dim" id="hint" style="margin-top:8px;font-size:13px"></div></section>
+<section>
+ <div class="bar"><h2 style="margin:0">SD-Karte</h2><span class="crumb" id="cr"></span><span style="flex:1"></span><button id="mk">Neuer Ordner</button></div>
+ <table id="ls"></table>
+ <div id="drop">Dateien hierher ziehen oder <a href="#" id="pick">auswählen</a><input type="file" id="fi" multiple hidden></div>
+ <progress id="pg" value="0" max="1" hidden></progress>
+ <div id="msg"></div>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s),E=encodeURIComponent;
+let cwd='',drives=[],busy=false;
+function el(t,a,...k){const e=document.createElement(t);for(const x in a||{}){if(x=='on')for(const v in a.on)e.addEventListener(v,a.on[v]);else e[x]=a[x]}for(const c of k)e.append(c);return e}
+function msg(t,err){const m=$('#msg');m.textContent=t||'';m.className=err?'err':''}
+async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());const c=r.headers.get('content-type')||'';return c.includes('json')?r.json():r.text()}
+function sz(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':(n/1048576).toFixed(1)+' MB'}
+function up(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h+' h '+m+' min'}
+function join(a,b){return a?a+'/'+b:b}
+function ext(n){const i=n.lastIndexOf('.');return i<0?'':n.slice(i+1).toLowerCase()}
+async function status(){
+ const s=await api('/api/status');drives=s.drives;
+ $('#hint').textContent=s.hint||'';
+ if(s.core){$('#core').textContent=s.core;document.title=s.core}
+ const st=$('#st');st.textContent='';
+ const it=[['IP',s.ip],['Laufzeit',up(s.up)],['Freier Speicher',sz(s.heap)],['Firmware',s.fw]];
+ for(const [k,v] of it)st.append(el('span',{},k+': ',el('b',{textContent:v})));
+ const t=$('#drv');t.textContent='';
+ for(const d of drives){
+  const name=d.img?el('span',{className:'mono',textContent:d.img+(d.on===false?'  (Laufwerk aus)':'')}):el('span',{className:'dim',textContent:'leer'});
+  const b=d.img?el('button',{textContent:'Auswerfen',on:{click:()=>act('/api/ej?i='+d.i,d.label+' ausgeworfen')}}):'';
+  t.append(el('tr',{},el('td',{textContent:d.label}),el('td',{},name),el('td',{className:'r'},b)));
+ }
+}
+async function ls(p){
+ const r=await api('/api/ls?p='+E(p));cwd=r.p;
+ const cr=$('#cr');cr.textContent='';
+ cr.append(el('a',{href:'#',textContent:'/',on:{click:e=>{e.preventDefault();ls('')}}}));
+ let acc='';for(const part of cwd?cwd.split('/'):[]){acc=join(acc,part);const q=acc;cr.append(el('a',{href:'#',textContent:part,on:{click:e=>{e.preventDefault();ls(q)}}}),'/')}
+ const e=r.e.sort((a,b)=>b.d-a.d||a.n.localeCompare(b.n,'de',{numeric:true}));
+ const t=$('#ls');t.textContent='';
+ if(cwd){const pa=cwd.includes('/')?cwd.slice(0,cwd.lastIndexOf('/')):'';t.append(el('tr',{},el('td',{colSpan:3},el('a',{href:'#',textContent:'↑ ..',on:{click:x=>{x.preventDefault();ls(pa)}}}))))}
+ if(!e.length)t.append(el('tr',{},el('td',{className:'dim',colSpan:3,textContent:'Ordner ist leer'})));
+ for(const f of e){
+  const fp=join(cwd,f.n);
+  if(f.d){t.append(el('tr',{},el('td',{},el('a',{href:'#',textContent:'📁 '+f.n,on:{click:x=>{x.preventDefault();ls(fp)}}})),el('td',{}),el('td',{className:'r'},el('button',{className:'w',textContent:'Löschen',on:{click:()=>rm(fp,f.n)}}))));continue}
+  const fit=drives.filter(d=>d.on!==false&&(!d.ext.length||d.ext.includes(ext(f.n))));
+  let ins='';
+  if(fit.length){ins=el('select',{on:{change:x=>{const i=x.target.value;x.target.selectedIndex=0;if(i!=='')act('/api/ins?i='+i+'&p='+E(fp),f.n+' eingelegt')}}},el('option',{value:'',textContent:'Einlegen in …'}));for(const d of fit)ins.append(el('option',{value:d.i,textContent:d.label}))}
+  t.append(el('tr',{},el('td',{className:'mono',textContent:f.n}),el('td',{className:'r dim',textContent:sz(f.s)}),
+   el('td',{className:'r'},ins,' ',el('a',{href:'/api/dl?p='+E(fp),textContent:'Laden'}),' ',el('button',{className:'w',textContent:'Löschen',on:{click:()=>rm(fp,f.n)}}))));
+ }
+}
+async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}
+function rm(p,n){if(confirm(n+' wirklich löschen?'))act('/api/rm?p='+E(p),n+' gelöscht')}
+$('#mk').onclick=()=>{const n=prompt('Name des neuen Ordners:');if(n)act('/api/mkdir?p='+E(join(cwd,n)),'Ordner angelegt')};
+$('#rst').onclick=()=>{if(confirm(($('#core').textContent||'Rechner')+' jetzt zurücksetzen?'))act('/api/reset','Reset ausgelöst')};
+function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));
+ x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg('Lade hoch ('+(i+1)+'/'+n+'): '+f.name)};
+ x.onload=()=>x.status==200?ok():no(new Error(x.responseText||'Fehler '+x.status));x.onerror=()=>no(new Error('Verbindung unterbrochen'));x.send(f)})}
+async function upload(files){if(busy||!files.length)return;busy=true;$('#pg').hidden=false;
+ try{for(let i=0;i<files.length;i++)await put(files[i],i,files.length);msg(files.length+' Datei(en) hochgeladen')}catch(e){msg(e.message,1)}
+ $('#pg').hidden=true;busy=false;await ls(cwd)}
+$('#pick').onclick=e=>{e.preventDefault();$('#fi').click()};$('#fi').onchange=e=>upload([...e.target.files]);
+const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';
+dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};
+(async()=>{try{await status();await ls('')}catch(e){msg(e.message,1)}
+ setInterval(()=>{if(!busy)status().catch(()=>{})},5000)})();
+</script>
+</body>
+</html>
