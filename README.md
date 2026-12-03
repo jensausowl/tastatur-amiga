@@ -180,7 +180,7 @@ python3 img_to_hdf.py  AGS.img AGS.hdf                # RDB liegt in Block 1..15
 - Sipeed (Tang Nano 20K), [amitools](https://github.com/cnvogelg/amitools), HST Imager, [openFPGALoader](https://github.com/trabucayre/openFPGALoader)
 - **FrankyByte** (YouTube) für die Idee
 
-Firmware-Erweiterungen, Skripte und Doku entstanden zusammen mit Claude (Anthropic).
+
 
 ## Lizenz
 
