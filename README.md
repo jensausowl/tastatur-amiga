@@ -173,6 +173,17 @@ python3 img_to_hdf.py  AGS.img AGS.hdf                # RDB liegt in Block 1..15
 
 ---
 
+## Rechtliche Hinweise
+
+- **Keine ROMs, keine Disk-Images:** Dieses Projekt enthält weder Kickstart, TOS oder 1541-DOS noch Spiele- oder Workbench-Images.
+  Diese Dateien sind urheberrechtlich geschützt. Wer sie nutzt, muss sie selbst rechtmäßig besitzen.
+- **Markennamen:** „Amiga“, „Commodore“, „Atari“, „HP“ und weitere Namen sind Marken ihrer jeweiligen Inhaber.
+  Sie werden hier nur beschreibend verwendet. Dies ist ein privates, nicht-kommerzielles Hobbyprojekt ohne Verbindung zu diesen Firmen.
+- **Ohne Gewähr:** Nachbau und Nutzung auf eigene Gefahr. Für Schäden an Hardware, Daten oder sonstige Folgen wird keine Haftung übernommen.
+  Für die Software gilt zusätzlich der Gewährleistungsausschluss der Apache-Lizenz.
+- **Änderungen am FPGA-Companion:** Die geänderten Originaldateien sind im Patch jeweils oben gekennzeichnet („GEÄNDERT von Jens aus OWL“).
+  Neue Dateien tragen einen SPDX-Lizenzkopf.
+
 ## Dank
 
 - [NanoMig](https://github.com/MiSTle-Dev/NanoMig), [FPGA-Companion](https://github.com/MiSTle-Dev/FPGA-Companion)
@@ -181,9 +192,8 @@ python3 img_to_hdf.py  AGS.img AGS.hdf                # RDB liegt in Block 1..15
 - **FrankyByte** (YouTube) für die Idee
 
 
-
 ## Lizenz
 
-Apache License 2.0, wie das FPGA-Companion.
+Apache License 2.0, wie das FPGA-Companion (siehe `LICENSE`). Das gilt für Firmware-Erweiterung, TangFlash, HDF-Tools und Doku.
 
 *Jens aus OWL*

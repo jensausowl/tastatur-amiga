@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 # -*- coding: utf-8 -*-
 """
 TangFlash - Kern-Umschalter für den Tang Nano 20K (Linux Mint)

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 # =====================================================================
 #  TangFlash - Installer für Linux Mint
 #  Kern-Umschalter für den Tang Nano 20K (Amiga, Atari, C64, VIC-20 ...)
@@ -30,6 +31,7 @@ fi
 # --- Programm schreiben
 cat > "$APPDIR/tangflash.py" <<'PYEOF'
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 # -*- coding: utf-8 -*-
 """
 TangFlash - Kern-Umschalter für den Tang Nano 20K (Linux Mint)

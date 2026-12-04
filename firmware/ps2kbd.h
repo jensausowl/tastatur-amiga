@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 /*
  * ps2kbd.h - PS/2-Tastatur direkt am RP2040 (FPGA-Companion)
  *

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 """
 img_to_hdf.py - macht aus einem Amiga-Karten-Image (MBR + RDB ab Block 1..15)
 ein HDF mit RDB in Block 0, wie NanoMig es verlangt.

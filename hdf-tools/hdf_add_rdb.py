@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 """
 hdf_add_rdb.py - setzt einen RDB-Kopf (Rigid Disk Block) vor ein
 Partitions-Hardfile ohne RDB (z. B. WinUAE-Hardfile mit DOS\\0..DOS\\7),

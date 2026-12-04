@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 # Erzeugt httpd_page.h aus httpd_page.html (Weboberfläche als C-String)
 import re, sys
 src = open(sys.argv[1] if len(sys.argv) > 1 else "httpd_page.html", encoding="utf-8").read()

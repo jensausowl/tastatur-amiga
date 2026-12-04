@@ -1,9 +1,10 @@
 diff --git a/src/httpd.c b/src/httpd.c
 new file mode 100644
-index 0000000..04647d0
+index 0000000..c6ec35b
 --- /dev/null
 +++ b/src/httpd.c
-@@ -0,0 +1,842 @@
+@@ -0,0 +1,843 @@
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 +/*
 + * httpd.c - kleiner Webserver für den FPGA-Companion (Port 80)
 + *
@@ -848,10 +849,11 @@ index 0000000..04647d0
 +#endif // HTTPD_HOST_TEST
 diff --git a/src/httpd.h b/src/httpd.h
 new file mode 100644
-index 0000000..638331a
+index 0000000..c626526
 --- /dev/null
 +++ b/src/httpd.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 +/*
 + * httpd.h - kleiner Webserver für den FPGA-Companion (Port 80)
 + *
@@ -1084,10 +1086,19 @@ index 0000000..99efe03
 +</body>
 +</html>
 diff --git a/src/main.c b/src/main.c
-index 01f47db..33fa2f5 100644
+index 01f47db..7faec75 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -12,6 +12,9 @@
+@@ -1,3 +1,8 @@
++/*
++ * GEÄNDERT von Jens aus OWL (2026) gegenüber MiSTle-Dev/FPGA-Companion (Stand a300986):
++ * Start des Webservers (httpd_init) bei ENABLE_HTTPD
++ * Lizenz: Apache License 2.0, wie das Original.
++ */
+ /*
+   main.c - MiSTeryNano FPGA Companion Pi Pico variant
+ */
+@@ -12,6 +17,9 @@
  #include "../inifile.h"
  #include "../debug.h"
  #include "../ftpd.h"
@@ -1097,7 +1108,7 @@ index 01f47db..33fa2f5 100644
  #include "../telnetd.h"
  #include "../xml.h"
  #include "../at_wifi.h"
-@@ -97,6 +100,9 @@ static void com_task(__attribute__((unused)) void *p ) {
+@@ -97,6 +105,9 @@ static void com_task(__attribute__((unused)) void *p ) {
        debugf("Image upload in progress, delaying ready action");
  
      ftpd_init();
@@ -1108,10 +1119,19 @@ index 01f47db..33fa2f5 100644
      // finally prepare for wifi communication
      at_wifi_init();
 diff --git a/src/menu.c b/src/menu.c
-index 5fac423..3d2d122 100644
+index 5fac423..3fe1d6b 100644
 --- a/src/menu.c
 +++ b/src/menu.c
-@@ -1883,6 +1883,42 @@ static void menu_handle_latin1(uint8_t code) {
+@@ -1,3 +1,8 @@
++/*
++ * GEÄNDERT von Jens aus OWL (2026) gegenüber MiSTle-Dev/FPGA-Companion (Stand a300986):
++ * menu_open_fileselector(): OSD direkt im Fileselector öffnen (PS/2-Sondertaste)
++ * Lizenz: Apache License 2.0, wie das Original.
++ */
+ /*
+   menu.c - MiSTeryNano menu based in u8g2
+ 
+@@ -1883,6 +1888,42 @@ static void menu_handle_latin1(uint8_t code) {
      menu_eject_drive();                    // delete key on a drive
  }
  
@@ -1154,7 +1174,7 @@ index 5fac423..3d2d122 100644
  static void menu_task(__attribute__((unused)) void *parms) {
    menu_debugf("task running");
  
-@@ -1893,6 +1929,10 @@ static void menu_task(__attribute__((unused)) void *parms) {
+@@ -1893,6 +1934,10 @@ static void menu_task(__attribute__((unused)) void *parms) {
      xQueueReceive(menu_queue, &cmd, 0xffffffffUL);
      menu_debugf("command %04lx", cmd);
  
@@ -1166,10 +1186,19 @@ index 5fac423..3d2d122 100644
        menu_debugf("system menu requested");
        menu_dialog_close();
 diff --git a/src/menu.h b/src/menu.h
-index 95c917c..769543b 100644
+index 95c917c..3a107a0 100644
 --- a/src/menu.h
 +++ b/src/menu.h
-@@ -32,6 +32,9 @@
+@@ -1,3 +1,8 @@
++/*
++ * GEÄNDERT von Jens aus OWL (2026) gegenüber MiSTle-Dev/FPGA-Companion (Stand a300986):
++ * Ereignis MENU_EVENT_FSEL_OPEN und menu_open_fileselector()
++ * Lizenz: Apache License 2.0, wie das Original.
++ */
+ #ifndef MENU_H
+ #define MENU_H
+ 
+@@ -32,6 +37,9 @@
  #define MENU_EVENT_NETWORK_GOT_IP       18
  #define MENU_EVENT_NETWORK_DISCONNECTED 19
  
@@ -1179,7 +1208,7 @@ index 95c917c..769543b 100644
  #define MENU_EVENT_KEY_LATIN1    256  // 256..511
  
  typedef struct menu_variable {
-@@ -54,5 +57,6 @@ void menu_joystick_state(unsigned char state);
+@@ -54,5 +62,6 @@ void menu_joystick_state(unsigned char state);
  void menu_button_state(unsigned char state);
  void menu_run_current_image_action(void);
  void menu_draw_dialog(const char *title, const char *msg);
@@ -1188,11 +1217,12 @@ index 95c917c..769543b 100644
  #endif // MENU_H
 diff --git a/src/mkpage.py b/src/mkpage.py
 new file mode 100644
-index 0000000..50eb8ac
+index 0000000..815239d
 --- /dev/null
 +++ b/src/mkpage.py
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +#!/usr/bin/env python3
++# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
 +# Erzeugt httpd_page.h aus httpd_page.html (Weboberfläche als C-String)
 +import re, sys
 +src = open(sys.argv[1] if len(sys.argv) > 1 else "httpd_page.html", encoding="utf-8").read()
@@ -1214,10 +1244,17 @@ index 0000000..50eb8ac
 +open("httpd_page.h", "w").write("\n".join(out) + "\n")
 +print("httpd_page.h:", len(src.encode()), "Bytes")
 diff --git a/src/rp2040/CMakeLists.txt b/src/rp2040/CMakeLists.txt
-index 70fb898..9cac4f7 100644
+index 70fb898..ec41e9f 100644
 --- a/src/rp2040/CMakeLists.txt
 +++ b/src/rp2040/CMakeLists.txt
-@@ -114,10 +114,12 @@ target_compile_definitions(${PROJECT} PRIVATE
+@@ -1,3 +1,6 @@
++# GEÄNDERT von Jens aus OWL (2026) gegenüber MiSTle-Dev/FPGA-Companion (Stand a300986):
++# PS/2-Tastatur (ENABLE_PS2_KBD, ps2kbd.c) und Webserver (ENABLE_HTTPD, nur PICO2).
++# Lizenz: Apache License 2.0, wie das Original.
+ #
+ # CMakeLists.txt - FPGA Companion for rp2040
+ #
+@@ -114,10 +117,12 @@ target_compile_definitions(${PROJECT} PRIVATE
  )
  
  if(${BOARD} STREQUAL PICO)
@@ -1233,10 +1270,19 @@ index 70fb898..9cac4f7 100644
  elseif(${BOARD} STREQUAL WS2040ZERO)
     add_compile_definitions(${PROJECT} PRIVATE MISTLE_BOARD=2)
 diff --git a/src/rp2040/lwipopts.h b/src/rp2040/lwipopts.h
-index 3290aa3..29d9ce2 100644
+index 3290aa3..eff2bcd 100644
 --- a/src/rp2040/lwipopts.h
 +++ b/src/rp2040/lwipopts.h
-@@ -21,7 +21,7 @@
+@@ -1,3 +1,8 @@
++/*
++ * GEÄNDERT von Jens aus OWL (2026) gegenüber MiSTle-Dev/FPGA-Companion (Stand a300986):
++ * mehr Sockets/Verbindungen für den Webserver
++ * Lizenz: Apache License 2.0, wie das Original.
++ */
+ #pragma once
+ 
+ #include <stdint.h>
+@@ -21,7 +26,7 @@
  #define MAX_CONCURRENT_CX_HINT      6
  #endif
  
@@ -1245,7 +1291,7 @@ index 3290aa3..29d9ce2 100644
  
  // allow override in some examples
  #ifndef LWIP_SOCKET
-@@ -47,8 +47,8 @@
+@@ -47,8 +52,8 @@
  #define TCP_SND_QUEUELEN            ((4 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
  #define TCP_LISTEN_BACKLOG          1
  #define MEMP_NUM_TCP_SEG            32
@@ -1257,10 +1303,19 @@ index 3290aa3..29d9ce2 100644
  
  #define LWIP_NETIF_STATUS_CALLBACK  1
 diff --git a/src/rp2040/mcu_hw.c b/src/rp2040/mcu_hw.c
-index 4009846..8a62a40 100644
+index 4009846..3013177 100644
 --- a/src/rp2040/mcu_hw.c
 +++ b/src/rp2040/mcu_hw.c
-@@ -65,6 +65,10 @@ UsbGamepadMap data_frog_pc07 =
+@@ -1,3 +1,8 @@
++/*
++ * GEÄNDERT von Jens aus OWL (2026) gegenüber MiSTle-Dev/FPGA-Companion (Stand a300986):
++ * Einbindung des PS/2-Tastaturtreibers (ps2kbd_init/ps2kbd_poll) bei ENABLE_PS2_KBD
++ * Lizenz: Apache License 2.0, wie das Original.
++ */
+ /*
+   mcu_hw.c - MiSTeryNano FPGA companion hardware driver for rp2040
+ */
+@@ -65,6 +70,10 @@ UsbGamepadMap data_frog_pc07 =
      0, 0, 0, 0
    };
      
@@ -1271,7 +1326,7 @@ index 4009846..8a62a40 100644
  #if MISTLE_BOARD == 0
  #warning "Building for Raspberry Pi Pico or Pico-W"
  #elif MISTLE_BOARD == 1
-@@ -232,6 +236,10 @@ static void pio_usb_task(__attribute__((unused)) void *parms) {
+@@ -232,6 +241,10 @@ static void pio_usb_task(__attribute__((unused)) void *parms) {
        usb_jtag_poll();
  #endif
      }
@@ -1282,7 +1337,7 @@ index 4009846..8a62a40 100644
      vTaskDelay(pdMS_TO_TICKS(1));
    }
  }
-@@ -691,6 +699,11 @@ void mcu_hw_spi_init(void) {
+@@ -691,6 +704,11 @@ void mcu_hw_spi_init(void) {
    gpio_set_dir(SPI_IRQ_PIN, GPIO_IN);
    gpio_pull_up(SPI_IRQ_PIN);
    gpio_add_raw_irq_handler(SPI_IRQ_PIN, irq_handler);  
@@ -1296,10 +1351,11 @@ index 4009846..8a62a40 100644
  void mcu_hw_irq_ack(void) {
 diff --git a/src/rp2040/ps2kbd.c b/src/rp2040/ps2kbd.c
 new file mode 100644
-index 0000000..a453c9c
+index 0000000..ab776c0
 --- /dev/null
 +++ b/src/rp2040/ps2kbd.c
-@@ -0,0 +1,613 @@
+@@ -0,0 +1,614 @@
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 +/*
 + * ps2kbd.c - PS/2-Tastatur direkt am RP2040 (FPGA-Companion)
 + *
@@ -1915,10 +1971,11 @@ index 0000000..a453c9c
 +}
 diff --git a/src/rp2040/ps2kbd.h b/src/rp2040/ps2kbd.h
 new file mode 100644
-index 0000000..2079d58
+index 0000000..fb5ac2e
 --- /dev/null
 +++ b/src/rp2040/ps2kbd.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 +/*
 + * ps2kbd.h - PS/2-Tastatur direkt am RP2040 (FPGA-Companion)
 + *
