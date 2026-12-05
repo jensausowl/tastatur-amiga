@@ -6,8 +6,9 @@
 #
 #  Aufruf:   bash tangflash_install.sh
 #
-#  Version 1.1.1
+#  Version 1.2.0
 #  Changelog:
+#    1.2.0  Download funktioniert auch beim GitHub-Abfragelimit (Fehler 403)
 #    1.1.1  "Code und Design by Jens aus OWL" im Programmfenster
 #    1.1.0  TangFlash zeigt die IP des Pico im WLAN und öffnet die Web-Oberfläche
 #    1.0.1  Defekte Fremd-Paketquellen (z. B. Spotify) brechen die Installation nicht mehr ab
@@ -46,9 +47,12 @@ und müssen nur einmal geschrieben werden (Reiter "ROMs").
 Benötigt:  python3, python3-tk, openFPGALoader
 Start:     python3 tangflash.py
 
-Version 1.1.1
+Version 1.2.0
 
 Changelog:
+  1.2.0  Download klappt auch ohne GitHub-API: bei Fehler 403/429 (Abfragelimit,
+         z. B. bei geteilter IPv4 im Kabel-/Glasfasernetz) werden Version und
+         Dateien direkt von der Release-Webseite gelesen; genauere Fehlermeldung
   1.1.1  "Code und Design by Jens aus OWL" in Titelzeile und Fenster
   1.1.0  Sucht den Pico (Web-Oberfläche) im WLAN, zeigt seine IP und öffnet die
          Web-Oberfläche per Knopf; erneute Suche nach dem Flashen eines Kerns
@@ -71,6 +75,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 import socket
 import webbrowser
@@ -79,7 +84,7 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 # ---------------------------------------------------------------- Pfade
 HOME = os.path.expanduser("~")
@@ -272,6 +277,50 @@ def http_download(url, dst, progress):
                 if total:
                     progress(done * 100.0 / total)
     os.replace(tmp, dst)
+
+
+def release_from_web(repo):
+    """Ersatzweg ohne API-Limit: neueste Version über die Release-Webseite.
+    /releases/latest leitet auf /releases/tag/<tag> weiter, die Dateiliste
+    steht in /releases/expanded_assets/<tag>."""
+    hdr = {"User-Agent": "Mozilla/5.0 TangFlash/" + VERSION}
+    req = urllib.request.Request("https://github.com/%s/releases/latest" % repo, headers=hdr)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        final = r.geturl()
+        page = r.read().decode("utf-8", "replace")
+    m = re.search(r"/releases/tag/([^/?#\"]+)", final) or re.search(r"/releases/tag/([^/?#\"]+)", page)
+    if not m:
+        raise RuntimeError("Keine Version auf der Release-Seite gefunden (%s)." % repo)
+    tag = urllib.parse.unquote(m.group(1))
+    req = urllib.request.Request("https://github.com/%s/releases/expanded_assets/%s"
+                                 % (repo, urllib.parse.quote(tag)), headers=hdr)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        html = r.read().decode("utf-8", "replace")
+    hrefs = re.findall(r'href="(/[^"]+/releases/download/[^"]+)"', html, re.I)
+    assets, seen = [], set()
+    for h in hrefs:
+        h = h.replace("&amp;", "&")
+        name = urllib.parse.unquote(h.rsplit("/", 1)[1])
+        if name in seen:
+            continue
+        seen.add(name)
+        assets.append({"name": name, "browser_download_url": "https://github.com" + h})
+    return {"tag_name": tag, "assets": assets}
+
+
+def get_latest_release(repo, log):
+    """Erst die GitHub-API, bei Abfragelimit (403/429) die Release-Webseite."""
+    try:
+        return http_json("https://api.github.com/repos/%s/releases/latest" % repo)
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 429):
+            raise
+        reset = e.headers.get("X-RateLimit-Reset") if e.headers else None
+        when = ""
+        if reset and reset.isdigit():
+            when = " (wieder frei ab %s Uhr)" % time.strftime("%H:%M", time.localtime(int(reset)))
+        log("GitHub-API: Abfragelimit erreicht%s - nehme die Release-Webseite." % when)
+        return release_from_web(repo)
 
 
 def is_bitstream_name(name, core):
@@ -636,7 +685,7 @@ class App(tk.Tk):
         q = self.q
         try:
             q.put(("step", "Frage GitHub nach der neuesten Version …"))
-            rel = http_json("https://api.github.com/repos/%s/releases/latest" % core["repo"])
+            rel = get_latest_release(core["repo"], lambda t: q.put(("log", t)))
             tag = rel.get("tag_name", "?")
             assets = rel.get("assets", [])
             q.put(("log", "%s: Release %s mit %d Dateien" % (core["repo"], tag, len(assets))))
@@ -699,8 +748,10 @@ class App(tk.Tk):
                             "IN DEN TANG FLASHEN." % (core["name"], tag))))
         except urllib.error.HTTPError as e:
             msg = "GitHub-Fehler %d." % e.code
-            if e.code == 403:
-                msg += "\nZu viele Anfragen - bitte in einer Stunde nochmal versuchen."
+            if e.code in (403, 429):
+                msg += ("\nGitHub lässt gerade keine Abfragen zu (Limit pro Internetanschluss)."
+                        "\nBitte später erneut versuchen oder die Datei selbst laden und"
+                        "\n'Eigene Datei …' nutzen.")
             elif e.code == 404:
                 msg += "\nRepository oder Release nicht gefunden (%s)." % core["repo"]
             q.put(("step", "Download fehlgeschlagen."))
