@@ -174,6 +174,13 @@ python3 img_to_hdf.py  AGS.img AGS.hdf                # RDB liegt in Block 1..15
 
 ---
 
+## Fragen und Probleme
+
+Fragen, Fehlerberichte und Ideen bitte über **[Issues](../../issues)** stellen
+(oben auf „Issues“ → „New issue“). Ich bekomme dann eine Benachrichtigung
+und antworte dort, so finden auch andere die Antwort.
+---
+
 ## Rechtliche Hinweise
 
 - **Keine ROMs, keine Disk-Images:** Dieses Projekt enthält weder Kickstart, TOS oder 1541-DOS noch Spiele- oder Workbench-Images.
