@@ -6,8 +6,10 @@
 #
 #  Aufruf:   bash tangflash_install.sh
 #
-#  Version 1.0.1
+#  Version 1.1.1
 #  Changelog:
+#    1.1.1  "Code und Design by Jens aus OWL" im Programmfenster
+#    1.1.0  TangFlash zeigt die IP des Pico im WLAN und öffnet die Web-Oberfläche
 #    1.0.1  Defekte Fremd-Paketquellen (z. B. Spotify) brechen die Installation nicht mehr ab
 #    1.0.0  Erste Version
 # =====================================================================
@@ -44,9 +46,12 @@ und müssen nur einmal geschrieben werden (Reiter "ROMs").
 Benötigt:  python3, python3-tk, openFPGALoader
 Start:     python3 tangflash.py
 
-Version 1.0.1
+Version 1.1.1
 
 Changelog:
+  1.1.1  "Code und Design by Jens aus OWL" in Titelzeile und Fenster
+  1.1.0  Sucht den Pico (Web-Oberfläche) im WLAN, zeigt seine IP und öffnet die
+         Web-Oberfläche per Knopf; erneute Suche nach dem Flashen eines Kerns
   1.0.1  "openFPGALoader installieren" bricht bei defekten Fremd-Paketquellen nicht mehr ab
   1.0.0  Erste Version: 7 Kerne, Download von GitHub (auch aus ZIP),
          eigene Datei, ROM-Slots mit Größen-/Kickstart-Prüfung und
@@ -67,11 +72,14 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import socket
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-VERSION = "1.0.1"
+VERSION = "1.1.1"
 
 # ---------------------------------------------------------------- Pfade
 HOME = os.path.expanduser("~")
@@ -188,6 +196,54 @@ def tang_usb():
     return False, False
 
 
+# ---------------------------------------------------------------- Pico im WLAN
+def local_ip():
+    """Eigene IP im Heimnetz (es wird nichts gesendet)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return None
+
+
+def probe_pico(ip):
+    """Prüft, ob unter ip die Web-Oberfläche des Pico läuft. Liefert Kernname oder None."""
+    try:
+        with socket.create_connection((ip, 80), timeout=0.35):
+            pass
+    except OSError:
+        return None
+    try:
+        with urllib.request.urlopen("http://%s/api/status" % ip, timeout=2) as r:
+            st = json.loads(r.read().decode("utf-8", "replace"))
+        if isinstance(st.get("drives"), list) and "Web" in str(st.get("fw", "")):
+            return st.get("core") or "FPGA-Companion"
+    except Exception:
+        pass
+    return None
+
+
+def find_pico(last_ip=None):
+    """Erst die zuletzt bekannte IP, dann das ganze /24-Netz parallel absuchen."""
+    if last_ip:
+        core = probe_pico(last_ip)
+        if core:
+            return last_ip, core
+    me = local_ip()
+    if not me:
+        return None, None
+    base = me.rsplit(".", 1)[0]
+    ips = ["%s.%d" % (base, i) for i in range(1, 255) if "%s.%d" % (base, i) != me]
+    with ThreadPoolExecutor(max_workers=64) as ex:
+        for ip, core in zip(ips, ex.map(probe_pico, ips)):
+            if core:
+                return ip, core
+    return None, None
+
+
 def human(n):
     return "%d KB" % (n // 1024) if n < 1048576 else "%.1f MB" % (n / 1048576)
 
@@ -293,7 +349,7 @@ def check_rom(path, sizes, kind):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("TangFlash %s - Tang Nano 20K Kern-Umschalter" % VERSION)
+        self.title("TangFlash %s - Tang Nano 20K Kern-Umschalter - Code und Design by Jens aus OWL" % VERSION)
         self.geometry("980x720")
         self.minsize(900, 640)
         self.cfg = load_cfg()
@@ -332,8 +388,24 @@ class App(tk.Tk):
         self.lbl_loader.pack(side="left")
         self.btn_fix = ttk.Button(top, text="Problem beheben", command=self._fix_dialog)
         self.btn_fix.pack(side="right")
+        tk.Label(top, text="Code und Design by Jens aus OWL", font=("Sans", 9, "italic"),
+                 fg="#6b7570").pack(side="right", padx=12)
         self.lbl_current = ttk.Label(self, text="", padding=(12, 0), font=("Sans", 10, "italic"))
         self.lbl_current.pack(fill="x")
+
+        # Pico im WLAN
+        wl = ttk.Frame(self, padding=(10, 4))
+        wl.pack(fill="x")
+        self.lbl_pico = tk.Label(wl, text="Pico im WLAN: suche …", font=("Sans", 10, "bold"), padx=10, pady=3,
+                                 bg="#e3e7ea")
+        self.lbl_pico.pack(side="left")
+        self.btn_web = ttk.Button(wl, text="Web-Oberfläche öffnen", state="disabled",
+                                  command=lambda: webbrowser.open("http://%s/" % self.pico_ip))
+        self.btn_web.pack(side="left", padx=6)
+        self.btn_search = ttk.Button(wl, text="Neu suchen", command=self._search_pico)
+        self.btn_search.pack(side="left")
+        self.pico_ip = None
+        self.after(500, self._search_pico)
 
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=8, pady=6)
@@ -496,6 +568,22 @@ class App(tk.Tk):
                     ok, msg = val
                     (messagebox.showinfo if ok else messagebox.showerror)(
                         "Fertig" if ok else "Fehler", msg)
+                elif kind == "research":
+                    self._search_pico(delay=val)
+                elif kind == "pico":
+                    ip, core = val
+                    self.btn_search.config(state="normal")
+                    if ip:
+                        self.pico_ip = ip
+                        self.cfg["pico_ip"] = ip
+                        save_cfg(self.cfg)
+                        self.lbl_pico.config(text="Pico im WLAN: %s  (%s)" % (ip, core),
+                                             bg="#2e8b3a", fg="white")
+                        self.btn_web.config(state="normal")
+                    else:
+                        self.lbl_pico.config(text="Pico im WLAN: nicht gefunden (Web-Oberfläche nur mit Pico 2 W)",
+                                             bg="#e3e7ea", fg="#333")
+                        self.btn_web.config(state="disabled")
                 elif kind == "choose":
                     names, holder, ev = val
                     holder.append(self._choose_dialog(names))
@@ -758,6 +846,7 @@ class App(tk.Tk):
                 self.cfg["current"] = {"id": core["id"], "name": core["name"],
                                        "when": datetime.datetime.now().strftime("%d.%m.%Y %H:%M")}
                 save_cfg(self.cfg)
+                q.put(("research", 20))   # Pico verbindet sich nach dem Kernwechsel neu
                 q.put(("done", (True, "%s ist im Tang!\n\nDer Tang startet von selbst neu. "
                                 "Kommt kein Bild: USB-Kabel des Tang kurz ab- und "
                                 "wieder anstecken." % core["name"])))
@@ -774,6 +863,19 @@ class App(tk.Tk):
                             "Protokoll unten." % (rc, hint))))
 
     # ------------------------------------------------------------ Reparatur
+    def _search_pico(self, delay=0):
+        """Sucht den Pico im Hintergrund (optional verzögert, z. B. nach Kernwechsel)."""
+        self.btn_search.config(state="disabled")
+        self.btn_web.config(state="disabled")
+        self.lbl_pico.config(text="Pico im WLAN: suche …", bg="#e3e7ea", fg="#333")
+        last = self.cfg.get("pico_ip")
+
+        def work():
+            if delay:
+                time.sleep(delay)
+            self.q.put(("pico", find_pico(last)))
+        threading.Thread(target=work, daemon=True).start()
+
     def _fix_dialog(self):
         d = tk.Toplevel(self)
         d.title("Problem beheben")
@@ -866,7 +968,7 @@ cat > "$DESK" <<EOF
 [Desktop Entry]
 Type=Application
 Name=TangFlash
-Comment=Kern-Umschalter für den Tang Nano 20K
+Comment=Kern-Umschalter für den Tang Nano 20K - Code und Design by Jens aus OWL
 Exec=$BINDIR/tangflash
 Icon=$APPDIR/tangflash.svg
 Terminal=false

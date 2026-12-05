@@ -127,6 +127,7 @@ Der Installer richtet Python/Tk, openFPGALoader, Startmenü, Schreibtisch-Symbol
 | ![TangFlash](fotos/04_tangflash_hauptfenster.png) | ![TangFlash ROMs](fotos/05_tangflash_roms.png) |
 
 - **Reiter 1:** Computer wählen → „Neueste Version herunterladen“ (von GitHub) → „In den Tang flashen“
+- **Pico im WLAN:** TangFlash sucht den Pico im Heimnetz, zeigt seine IP an und öffnet die Web-Oberfläche per Knopf (nur Pico 2 W).
 - **Reiter 2:** ROMs einmalig an feste Adressen schreiben. Beim Kernwechsel bleiben sie erhalten.
 
 | Adresse | Inhalt |
