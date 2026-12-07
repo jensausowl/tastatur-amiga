@@ -98,6 +98,35 @@ Andere Tastaturen haben andere Sondertasten. Unbelegte Tasten meldet die Firmwar
 Die Tabelle `special_keys[]` in [`firmware/ps2kbd.c`](firmware/ps2kbd.c) lässt sich leicht anpassen.
 
 ---
+## WLAN einrichten
+
+Der Pico verbindet sich selbst mit dem WLAN. Dazu eine Datei **`config.ini`**
+im Hauptverzeichnis der SD-Karte anlegen:
+
+```ini
+[NETWORK]
+MODE=dhcp
+
+[WIFI]
+SSID=MeinWLAN
+PASS=MeinPasswort
+```
+
+- `MeinWLAN` und `MeinPasswort` durch die eigenen Daten ersetzen (nur 2,4 GHz)
+- SD-Karte einstecken, Tang einschalten. Nach dem Verbinden zeigt das OSD
+  kurz die IP-Adresse an.
+- Die IP findet man auch im Router (Gerät „PicoW“) oder mit TangFlash
+  („Pico im WLAN“).
+- Feste IP statt DHCP: `MODE=manual` und `IP=`, `MASK=`, `GW=`, `DNS=`
+  eintragen (siehe [NETWORKING.md](https://github.com/MiSTle-Dev/FPGA-Companion/blob/main/NETWORKING.md)
+  im FPGA-Companion).
+
+**Hinweis:** Die Web-Oberfläche hat kein Passwort. Nur im Heimnetz nutzen und
+Port 80 nicht im Router freigeben.
+
+---
+
+
 
 ## Web-Oberfläche (Pico 2 W)
 
