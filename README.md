@@ -200,7 +200,7 @@ NanoMig erkennt Festplatten-Images nur mit **RDB in Block 0**. Die Skripte brauc
 python3 hdf_add_rdb.py System.hdf System_rdb.hdf      # Image ohne RDB (WinUAE-Hardfile) -> RDB davor setzen
 python3 img_to_hdf.py  AGS.img AGS.hdf                # RDB liegt in Block 1..15 -> nach Block 0 schieben
 ```
-
+---
 
 
 ## Fragen und Probleme
