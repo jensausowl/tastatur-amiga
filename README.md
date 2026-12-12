@@ -60,7 +60,8 @@ Ein Datenkabel nehmen, kein reines Ladekabel.
 
 - Sipeed **Tang Nano 20K** mit NanoMig 500+ bzw. NanoMig 1200 (AGA)
 - Raspberry Pi **Pico 2 W** (oder Pico W, dann ohne Web-Oberfläche). Beide sind pin-kompatibel.
-- **BSS138**-Pegelwandler für PS/2 (5 V ↔ 3,3 V)
+- 4-Kanal Pegelwandler 3,3 V ↔ 5 V für PS/2 (bidirektional, „Logic Level Converter“,
+  z. B. SparkFun BOB-12009 oder Nachbau; Pins LV1–LV4 / HV1–HV4, arbeitet mit BSS138-Transistoren)
 - HP-PS/2-Tastatur, der Original-Controller bleibt drin
 - 2× DB9-Buchse, USB-A-Buchse, microSD-Verlängerung, HDMI
 - Schottky-Diode **1N5819** zwischen 5 V und Pico-VSYS, damit der Pico auch per USB am PC hängen darf, während das System läuft
