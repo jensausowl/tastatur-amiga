@@ -71,7 +71,7 @@ Alle Drähte (W1–W25, J1–J14) mit Pinpositionen stehen im [interaktiven Verd
 | Signal | Pico-Pin |
 |---|---|
 | SPI zum Tang | GP16 / GP17 / GP18 / GP19 / GP22 |
-| PS/2 CLK / DATA (über BSS138) | GP10 / GP11 |
+| PS/2 CLK / DATA (über Pegelwandler) | GP10 / GP11 |
 | LED Power / HDD (von Tang Pin 15 / 17) | GP8 / GP9 |
 | USB-Maus (PIO-USB) | GP2 / GP3 |
 
