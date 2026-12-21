@@ -1,47 +1,45 @@
 /* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 /*
- * httpd.c - kleiner Webserver für den FPGA-Companion (Port 80)
+ * httpd.c - small web server for the FPGA-Companion (port 80)
  *
- * Version 1.0.8
+ * Only built with ENABLE_HTTPD (cmake -DHTTPD=ON). Needs the RAM of a
+ * Pico 2 W; on the Pico W the firmware does not fit with it.
  *
- * Funktionen:
- *   GET  /                 Weboberfläche (eingebettet)
- *   GET  /api/status       Status als JSON (IP, WLAN, Firmware, Laufwerke)
- *   GET  /api/ls?p=DIR     Verzeichnisliste der SD-Karte als JSON
- *   GET  /api/dl?p=DATEI   Datei herunterladen
- *   PUT  /api/up?p=DATEI   Datei hochladen (Body = Dateiinhalt)
- *   POST /api/rm?p=PFAD    Datei oder leeres Verzeichnis löschen
- *   POST /api/mkdir?p=DIR  Verzeichnis anlegen
- *   POST /api/ins?i=N&p=DATEI  Image in Laufwerk N einlegen
- *   POST /api/ej?i=N       Laufwerk N auswerfen
- *   POST /api/reset        Core-Reset (Aktion "reset" aus der Core-Konfiguration)
+ * Version 1.2.0
  *
- * Aufbau:
- *   - Ein FreeRTOS-Task, Verbindungen werden nacheinander bearbeitet
- *     (spart RAM; der RP2040 ist mit der Firmware schon gut gefüllt).
- *   - Jede Antwort schließt die Verbindung (Connection: close).
- *   - Pfade sind relativ zur SD-Karte, ".." wird abgelehnt.
- *   - Eingelegte Images sind gegen Überschreiben/Löschen geschützt,
- *     genau wie beim FTP-Server.
- *   - Kein Login: nur für das Heimnetz gedacht, Port 80 nicht nach
- *     außen freigeben.
+ * API:
+ *   GET  /                     web interface (embedded, English/German)
+ *   GET  /api/status           status as JSON (IP, firmware, drives)
+ *   GET  /api/ls?p=DIR         directory listing of the SD card as JSON
+ *   GET  /api/dl?p=FILE        download a file
+ *   PUT  /api/up?p=FILE        upload a file (body = file contents)
+ *   POST /api/rm?p=PATH        delete a file or an empty directory
+ *   POST /api/mkdir?p=DIR      create a directory
+ *   POST /api/ins?i=N&p=FILE   insert an image into drive N
+ *   POST /api/ej?i=N           eject drive N
+ *   POST /api/reset            core reset ("reset" action of the core config)
+ *   GET  /api/led              LED inputs GP8/GP9 as {"l":bits}, -1 = not built in
+ *
+ * Design:
+ *   - one FreeRTOS task, connections are handled one after another
+ *     (saves RAM)
+ *   - every reply closes the connection (Connection: close)
+ *   - paths are relative to the SD card, ".." is rejected
+ *   - inserted images are protected against overwrite/delete, like in ftpd
+ *   - no login: meant for the home network only, do not expose port 80
  *
  * Changelog:
- *   1.0.8  Hinweistext über eigenen Puffer (war abgeschnitten -> JSON-Fehler)
- *   1.0.7  Nur aktive Laufwerke anzeigen/anbieten (NanoMig: Storage -> Drives / IDE),
- *          Hinweis, wie man weitere Floppys freischaltet
- *   1.0.6  WLAN-Feld aus der Statuszeile entfernt
- *   1.0.5  WLAN-Signalstärke wieder entfernt: Abfrage aus der Webserver-Task
- *          legte das WLAN lahm (keine Verbindung mehr)
- *   1.0.4  Firmware-Anzeige mit eigenen Versionen (Web/PS2) statt nur Git-Stand,
- *          UTF-8-Zeichen im JSON nicht mehr als \u00xx zerlegt,
- *          WLAN-Signalstärke wird angezeigt (falsche Kennung PICO_CYW43_SUPPORTED -> LIB_PICO_CYW43_ARCH)
- *   1.0.3  Titel und Reset-Knopf kernunabhängig (Name kommt vom Kern: NanoMig,
- *          MiSTeryNano, C64Nano ...)
- *   1.0.2  Kopfzeile: "Code und Design by Jens aus OWL" statt doppeltem Kernnamen
- *   1.0.1  Senden in 1-KB-Stücken mit Wiederholung (lwIP-Puffer zu klein für die
- *          ganze Seite -> Browser bekam nur den Header), sauberes Schließen
- *   1.0.0  Erste Version
+ *   1.2.0  LED display in the browser (e.g. 1541 activity of the C64/C16/VIC-20
+ *          cores, power/HDD of NanoMig), read from GP8/GP9 (PS2_LED_PINS)
+ *   1.1.0  Ported to current FPGA-Companion, English messages, English/German
+ *          UI (browser language), drive hint sent as data, bytes >= 0x80 in
+ *          JSON as \u00XX again (round trip with url_decode())
+ *   1.0.8  Fixed truncated hint text (broken JSON)
+ *   1.0.7  NanoMig: only show drives enabled in the OSD (Storage -> Drives/IDE)
+ *   1.0.3  Title and reset button independent of the core
+ *   1.0.1  Send in 1 KB chunks with retry (lwIP send buffer is small),
+ *          graceful close
+ *   1.0.0  First version
  */
 
 #include <stdbool.h>
@@ -54,22 +52,22 @@
 #include <stdarg.h>
 
 /* ==================================================================
- * Teil 1: reine Hilfsfunktionen (auf dem PC testbar, HTTPD_HOST_TEST)
+ * Part 1: pure helper functions (testable on a PC, HTTPD_HOST_TEST)
  * ================================================================== */
 
-#define HTTPD_PATH_MAX   200     // relativer Pfad auf der SD-Karte
+#define HTTPD_PATH_MAX   200     // relative path on the SD card
 #define HTTPD_FULL_MAX   (HTTPD_PATH_MAX + 8)
 
-// URL-Dekodierung (%XX und '+'), mit Rückfaltung von UTF-8 U+0080..U+00FF
-// auf ein Byte. Gegenstück zur JSON-Ausgabe, die Bytes >= 0x80 als \u00XX
-// schreibt. So kommen Dateinamen mit Sonderzeichen unverändert zurück.
+// URL decoding (%XX and '+'), folding UTF-8 U+0080..U+00FF back into one
+// byte. Counterpart of out_json_str(), which writes bytes >= 0x80 as \u00XX,
+// so file names with any byte values (FatFs code page) round-trip unchanged.
 static bool url_decode(const char *in, size_t inlen, char *out, size_t cap)
 {
   size_t o = 0;
   uint8_t tmp[HTTPD_FULL_MAX * 2];
   size_t t = 0;
 
-  // 1. Prozentkodierung auflösen
+  // 1. resolve percent encoding
   for (size_t i = 0; i < inlen; i++) {
     uint8_t c = (uint8_t)in[i];
     if (c == '%' && i + 2 < inlen && isxdigit((unsigned char)in[i+1]) && isxdigit((unsigned char)in[i+2])) {
@@ -83,14 +81,14 @@ static bool url_decode(const char *in, size_t inlen, char *out, size_t cap)
     tmp[t++] = c;
   }
 
-  // 2. UTF-8 C2/C3 xx -> ein Byte
+  // 2. UTF-8 C2/C3 xx -> one byte
   for (size_t i = 0; i < t; i++) {
     uint8_t c = tmp[i];
     if ((c == 0xC2 || c == 0xC3) && i + 1 < t && (tmp[i+1] & 0xC0) == 0x80) {
       c = (uint8_t)(((c & 0x03) << 6) | (tmp[i+1] & 0x3F));
       i++;
     }
-    if (c == 0) return false;          // keine Nullbytes in Pfaden
+    if (c == 0) return false;          // no null bytes in paths
     if (o + 1 >= cap) return false;
     out[o++] = (char)c;
   }
@@ -98,7 +96,7 @@ static bool url_decode(const char *in, size_t inlen, char *out, size_t cap)
   return true;
 }
 
-// Parameter "name" aus dem Query-String holen und dekodieren
+// get parameter "name" from the query string and decode it
 static bool query_get(const char *query, const char *name, char *out, size_t cap)
 {
   if (!query) return false;
@@ -109,7 +107,7 @@ static bool query_get(const char *query, const char *name, char *out, size_t cap
     size_t len = amp ? (size_t)(amp - p) : strlen(p);
     if (len > nlen && p[nlen] == '=' && !strncmp(p, name, nlen))
       return url_decode(p + nlen + 1, len - nlen - 1, out, cap);
-    if (len == nlen && !strncmp(p, name, nlen)) {   // "name" ohne Wert
+    if (len == nlen && !strncmp(p, name, nlen)) {   // "name" without value
       if (cap) out[0] = 0;
       return true;
     }
@@ -119,9 +117,8 @@ static bool query_get(const char *query, const char *name, char *out, size_t cap
   return false;
 }
 
-// Pfad normalisieren: führende/doppelte '/' und "." entfernen,
-// ".." und Steuerzeichen ablehnen. Ergebnis ohne führenden '/',
-// "" = Wurzel der SD-Karte.
+// normalise a path: drop leading/double '/' and ".", reject ".." and
+// control characters. Result has no leading '/', "" = SD card root.
 static bool norm_rel(const char *in, char *out, size_t cap)
 {
   size_t o = 0;
@@ -147,7 +144,7 @@ static bool norm_rel(const char *in, char *out, size_t cap)
   return true;
 }
 
-// Endung prüfen: passt "name" zu einer der Endungen in ext (NULL-terminiert)?
+// does "name" end with one of the extensions in ext (NULL terminated)?
 static bool ext_ok(const char *name, char **ext)
 {
   if (!ext) return true;
@@ -158,7 +155,7 @@ static bool ext_ok(const char *name, char **ext)
   return false;
 }
 
-// Content-Length aus den Headern lesen, -1 wenn nicht vorhanden
+// Content-Length from the headers, -1 if missing
 static long header_content_length(const char *hdr)
 {
   const char *p = hdr;
@@ -174,8 +171,8 @@ static long header_content_length(const char *hdr)
   return -1;
 }
 
-// Request-Zeile zerlegen: "GET /pfad?query HTTP/1.1"
-// Schreibt Nullbytes in buf. Liefert false bei ungültiger Zeile.
+// split the request line "GET /path?query HTTP/1.1"
+// writes null bytes into buf, returns false for an invalid line
 static bool parse_request_line(char *buf, char **method, char **path, char **query)
 {
   char *sp1 = strchr(buf, ' ');
@@ -193,13 +190,13 @@ static bool parse_request_line(char *buf, char **method, char **path, char **que
   return (*target == '/');
 }
 
-/* ---- Ausgabepuffer mit JSON-Escaping -------------------------------- */
+/* ---- output buffer with JSON escaping -------------------------------- */
 typedef struct {
   int fd;
   char *buf;
   size_t cap, len;
   bool err;
-  size_t (*sink)(int fd, const char *d, size_t n);   // 0 = Fehler
+  size_t (*sink)(int fd, const char *d, size_t n);   // 0 = error
 } out_t;
 
 static void out_flush(out_t *o)
@@ -234,14 +231,14 @@ static void out_fmt(out_t *o, const char *fmt, ...)
   if (n > 0) out_raw(o, b, (size_t)n < sizeof(b) ? (size_t)n : sizeof(b) - 1);
 }
 
-// JSON-String inkl. Anführungszeichen; Bytes >= 0x80 als \u00XX
+// JSON string incl. quotes; bytes >= 0x80 as \u00XX (see url_decode())
 static void out_json_str(out_t *o, const char *s)
 {
   out_raw(o, "\"", 1);
   for (; s && *s; s++) {
     uint8_t c = (uint8_t)*s;
     if (c == '"' || c == '\\') { char e[2] = { '\\', (char)c }; out_raw(o, e, 2); }
-    else if (c < 0x20) out_fmt(o, "\\u%04x", c);   // UTF-8 (>= 0x80) unverändert durchreichen
+    else if (c < 0x20 || c >= 0x80) out_fmt(o, "\\u%04x", c);
     else out_raw(o, (const char *)&c, 1);
   }
   out_raw(o, "\"", 1);
@@ -249,12 +246,9 @@ static void out_json_str(out_t *o, const char *s)
 
 #ifndef HTTPD_HOST_TEST
 /* ==================================================================
- * Teil 2: Server auf dem Companion
+ * Part 2: the server on the companion
  * ================================================================== */
 
-// WLAN-Signalstärke: abgeschaltet. Der direkte CYW43-Aufruf aus der
-// Webserver-Task blockiert das WLAN (getestet mit 1.0.4).
-// #define HTTPD_HAVE_RSSI 1
 #include "lwip/sockets.h"
 #include "lwip/netif.h"
 #include "lwip/ip4_addr.h"
@@ -270,35 +264,35 @@ static void out_json_str(out_t *o, const char *s)
 #include "httpd.h"
 
 
-#define HTTPD_VERSION "1.0.8"
+#define HTTPD_VERSION "1.2.0"
 #ifdef ENABLE_PS2_KBD
 #include "rp2040/ps2kbd.h"
 #endif
 
 #ifndef FW_VERSION
-#define FW_VERSION "<unbekannt>"
+#define FW_VERSION "<unknown>"
 #endif
 
 #define HTTP_PORT          80
 #define HTTPD_STACK_WORDS  1536
-#define REQ_MAX            1024     // Request-Zeile + Header
+#define REQ_MAX            1024     // request line + headers
 #define XFER_CHUNK         2048
-#define HDR_TIMEOUT_MS     1500     // leere Vorab-Verbindungen der Browser schnell schließen
+#define HDR_TIMEOUT_MS     1500     // close idle browser pre-connections quickly
 #define BODY_TIMEOUT_MS    10000
 
-// Puffer nur während einer Anfrage aus dem FreeRTOS-Heap (spart festen RAM)
+// buffers come from the FreeRTOS heap per request only (saves static RAM)
 static char    *s_req;
 static uint8_t *s_xbuf;
 
-#include "httpd_page.h"            // Weboberfläche (k_page), erzeugt aus httpd_page.html
+#include "httpd_page.h"            // web UI (k_page), generated from httpd_page.html
 
-/* ---- Senden ----------------------------------------------------------- */
+/* ---- sending ----------------------------------------------------------- */
 static void set_timeout(int fd, int ms);
 
-// sendet in kleinen Stücken; ist der lwIP-Speicher gerade voll (ENOMEM),
-// kurz warten und erneut versuchen statt die Verbindung abzubrechen
+// send in small chunks; if lwIP memory is full (ENOMEM) wait a moment
+// and retry instead of dropping the connection
 #define SEND_CHUNK   1024
-#define SEND_RETRIES 300          // x 10 ms = max. 3 s ohne Fortschritt
+#define SEND_RETRIES 300          // x 10 ms = max. 3 s without progress
 static size_t sock_sink(int fd, const char *d, size_t n)
 {
   size_t done = 0;
@@ -313,7 +307,7 @@ static size_t sock_sink(int fd, const char *d, size_t n)
       continue;
     }
     if (++tries > SEND_RETRIES) {
-      debugf("HTTP: Senden abgebrochen nach %u von %u Bytes", (unsigned)done, (unsigned)n);
+      debugf("HTTP: send aborted after %u of %u bytes", (unsigned)done, (unsigned)n);
       return 0;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -321,8 +315,8 @@ static size_t sock_sink(int fd, const char *d, size_t n)
   return done;
 }
 
-// Verbindung sauber beenden: erst Senderichtung schließen, Rest lesen,
-// damit lwIP noch ausstehende Daten zustellt statt RST zu schicken
+// graceful close: shut down the send direction and drain the rest so lwIP
+// delivers pending data instead of sending RST
 static void sock_close(int fd)
 {
   char tmp[64];
@@ -375,10 +369,9 @@ static void full_path(const char *rel, char *out, size_t cap)
   else        snprintf(out, cap, "%s", CARD_MOUNTPOINT);
 }
 
-/* ---- Laufwerke aus der Core-Konfiguration ---------------------------- */
-// Sucht rekursiv alle Dateiauswahlen (fileselector) im Menü des Cores.
-// Doppelte Einträge mit gleichem Index (z. B. DF0 im Haupt- und Untermenü)
-// werden nur einmal geliefert.
+/* ---- drives from the core config ---------------------------------- */
+// collect all file selectors of the core menu recursively; entries with
+// the same index (e.g. DF0 in main and sub menu) are returned once
 static config_fsel_t *s_fsel[MAX_DRIVES];
 
 static void collect_fsel(config_menu_t *menu, int depth)
@@ -394,10 +387,10 @@ static void collect_fsel(config_menu_t *menu, int depth)
   }
 }
 
-/* ---- Laufwerke, die der Kern gerade wirklich nutzt ------------------
- * NanoMig: "Storage -> Drives" (Variable 'D', 0..3 = 1..4 Laufwerke)
- * schaltet DF1-DF3 frei, "IDE" (Variable 'I') die Festplatten DH0/DH1.
- * Andere Kerne: alle Laufwerke aus dem Menü gelten als aktiv. */
+/* ---- drives the core actually uses ------------------------------------
+ * NanoMig: "Storage -> Drives" (variable 'D', 0..3 = 1..4 drives) enables
+ * DF1-DF3, "IDE" (variable 'I') the hard disks DH0/DH1.
+ * Other cores: every drive of the menu counts as active. */
 static int menu_var(char id, int def)
 {
   for (menu_variable_t *v = menu_get_variables(); v; v = v->next)
@@ -424,7 +417,7 @@ static void drives_refresh(void)
   if (cfg) collect_fsel(cfg->menu, 0);
 }
 
-// relativer Pfad des eingelegten Images (für Anzeige und Schutz)
+// relative path of the inserted image (for display and write protection)
 static bool drive_image_rel(int d, char *out, size_t cap)
 {
   char *name = sdc_get_image_name(d);
@@ -440,7 +433,7 @@ static bool drive_image_rel(int d, char *out, size_t cap)
   return true;
 }
 
-// ist rel gerade als Disk/ROM-Image eingelegt?
+// is rel currently inserted as a disk/ROM image?
 static bool path_mounted(const char *rel)
 {
   char r[HTTPD_FULL_MAX + 64];
@@ -458,28 +451,23 @@ static void h_status(int fd)
 
   char ip[20] = "-";
   if (netif_default) ip4addr_ntoa_r(netif_ip4_addr(netif_default), ip, sizeof(ip));
-  int rssi = 0;
-#ifdef HTTPD_HAVE_RSSI
-  int32_t r32 = 0;
-  if (cyw43_wifi_get_rssi(&cyw43_state, &r32) == 0) rssi = (int)r32;
-#endif
-  // Versionsanzeige: eigene Module + Git-Stand des FPGA-Companion ohne "-dirty"
-  char fw[64];
+  // version: own modules + FPGA-Companion git version without "-dirty"
+  char fw[96];
   {
-    char base[24];
+    char base[40];
     snprintf(base, sizeof(base), "%s", FW_VERSION);
     char *d = strstr(base, "-dirty");
     if (d) *d = 0;
 #ifdef ENABLE_PS2_KBD
-    snprintf(fw, sizeof(fw), "Web %s · PS/2 %s · Basis %s", HTTPD_VERSION, PS2KBD_VERSION, base);
+    snprintf(fw, sizeof(fw), "Web %s | PS/2 %s | %s", HTTPD_VERSION, PS2KBD_VERSION, base);
 #else
-    snprintf(fw, sizeof(fw), "Web %s · Basis %s", HTTPD_VERSION, base);
+    snprintf(fw, sizeof(fw), "Web %s | %s", HTTPD_VERSION, base);
 #endif
   }
   out_str(&o, "{\"fw\":");      out_json_str(&o, fw);
   out_str(&o, ",\"core\":");    out_json_str(&o, (cfg && cfg->name) ? cfg->name : "");
   out_str(&o, ",\"ip\":");      out_json_str(&o, ip);
-  out_fmt(&o, ",\"rssi\":%d,\"up\":%lu,\"heap\":%lu,\"drives\":[", rssi,
+  out_fmt(&o, ",\"up\":%lu,\"heap\":%lu,\"drives\":[",
           (unsigned long)(xTaskGetTickCount() / configTICK_RATE_HZ),
           (unsigned long)xPortGetFreeHeapSize());
 
@@ -489,7 +477,7 @@ static void h_status(int fd)
     config_fsel_t *f = s_fsel[d];
     if (!f) continue;
     bool have_img = drive_image_rel(d, rel, sizeof(rel));
-    if (!drive_active(d) && !have_img) continue;   // inaktiv und leer: nicht anzeigen
+    if (!drive_active(d) && !have_img) continue;   // disabled and empty: hide
     if (!first) out_raw(&o, ",", 1);
     first = false;
     out_fmt(&o, "{\"i\":%d,\"label\":", d);
@@ -505,15 +493,9 @@ static void h_status(int fd)
     out_fmt(&o, ",\"on\":%s}", drive_active(d) ? "true" : "false");
   }
   out_str(&o, "]");
-  // Hinweis, wenn beim NanoMig noch nicht alle Floppys aktiv sind
-  if (core_is_nanomig() && menu_var('D', 0) < 3) {
-    // eigener Puffer: out_fmt() hat nur 96 Byte (1.0.7 schnitt den Text ab -> kaputtes JSON)
-    char hint[160];
-    snprintf(hint, sizeof(hint), "%d von 4 Floppy-Laufwerken aktiv. Mehr: OSD \u2192 Storage \u2192 Drives, "
-             "dann Settings \u2192 Save settings.", menu_var('D', 0) + 1);
-    out_str(&o, ",\"hint\":");
-    out_json_str(&o, hint);
-  }
+  // NanoMig: number of enabled floppy drives, the UI shows a hint
+  if (core_is_nanomig())
+    out_fmt(&o, ",\"fdd\":{\"on\":%d,\"max\":4}", menu_var('D', 0) + 1);
   out_str(&o, "}");
   out_flush(&o);
 }
@@ -528,7 +510,7 @@ static void h_ls(int fd, const char *rel)
   sdc_lock();
   FRESULT res = f_opendir(&dir, full);
   sdc_unlock();
-  if (res != FR_OK) { send_text(fd, 404, "Verzeichnis nicht gefunden"); return; }
+  if (res != FR_OK) { send_text(fd, 404, "Directory not found"); return; }
 
   out_t o = { .fd = fd, .buf = (char *)s_xbuf, .cap = XFER_CHUNK, .sink = sock_sink };
   send_head(fd, 200, "application/json", -1, NULL);
@@ -565,9 +547,9 @@ static void h_dl(int fd, const char *rel)
   sdc_lock();
   FRESULT r = f_open(&f, full, FA_OPEN_EXISTING | FA_READ);
   sdc_unlock();
-  if (r != FR_OK) { send_text(fd, 404, "Datei nicht gefunden"); return; }
+  if (r != FR_OK) { send_text(fd, 404, "File not found"); return; }
 
-  // Dateiname für den Browser, Anführungszeichen ersetzen
+  // file name for the browser, replace quotes
   const char *base = strrchr(rel, '/');
   base = base ? base + 1 : rel;
   char extra[HTTPD_PATH_MAX + 64];
@@ -591,14 +573,14 @@ static void h_dl(int fd, const char *rel)
   sdc_unlock();
 }
 
-// Upload: body_have Bytes liegen schon in body (aus dem Header-Puffer)
+// upload: body_have bytes are already in body (from the header buffer)
 static void h_up(int fd, const char *rel, long clen, const char *body, size_t body_have)
 {
-  if (!rel[0] || clen < 0) { send_text(fd, 400, "Pfad oder Länge fehlt"); return; }
+  if (!rel[0] || clen < 0) { send_text(fd, 400, "Path or length missing"); return; }
   sdc_lock();
   bool mounted = path_mounted(rel);
   sdc_unlock();
-  if (mounted) { send_text(fd, 409, "Datei ist eingelegt, erst auswerfen"); return; }
+  if (mounted) { send_text(fd, 409, "File is inserted, eject it first"); return; }
 
   char full[HTTPD_FULL_MAX];
   full_path(rel, full, sizeof(full));
@@ -606,7 +588,7 @@ static void h_up(int fd, const char *rel, long clen, const char *body, size_t bo
   sdc_lock();
   FRESULT r = f_open(&f, full, FA_CREATE_ALWAYS | FA_WRITE);
   sdc_unlock();
-  if (r != FR_OK) { send_text(fd, 500, "Datei kann nicht angelegt werden"); return; }
+  if (r != FR_OK) { send_text(fd, 500, "Cannot create file"); return; }
 
   set_timeout(fd, BODY_TIMEOUT_MS);
   long left = clen;
@@ -631,36 +613,36 @@ static void h_up(int fd, const char *rel, long clen, const char *body, size_t bo
   }
   sdc_lock();
   f_close(&f);
-  if (!ok) f_unlink(full);          // halbe Datei nicht liegen lassen
+  if (!ok) f_unlink(full);          // do not leave a partial file
   sdc_unlock();
   if (ok) send_ok_json(fd);
-  else    send_text(fd, 500, "Upload abgebrochen (Karte voll oder Verbindung weg)");
-  debugf("HTTP: upload %s %s (%ld Bytes)", rel, ok ? "ok" : "fehlgeschlagen", clen);
+  else    send_text(fd, 500, "Upload aborted (card full or connection lost)");
+  debugf("HTTP: upload %s %s (%ld bytes)", rel, ok ? "ok" : "failed", clen);
 }
 
 static void h_rm(int fd, const char *rel)
 {
-  if (!rel[0]) { send_text(fd, 400, "Wurzelverzeichnis kann nicht gelöscht werden"); return; }
+  if (!rel[0]) { send_text(fd, 400, "Cannot delete the root directory"); return; }
   char full[HTTPD_FULL_MAX];
   full_path(rel, full, sizeof(full));
   sdc_lock();
   bool mounted = path_mounted(rel);
   FRESULT r = mounted ? FR_DENIED : f_unlink(full);
   sdc_unlock();
-  if (mounted)       send_text(fd, 409, "Datei ist eingelegt, erst auswerfen");
-  else if (r != FR_OK) send_text(fd, 500, "Löschen fehlgeschlagen (Verzeichnis nicht leer?)");
+  if (mounted)       send_text(fd, 409, "File is inserted, eject it first");
+  else if (r != FR_OK) send_text(fd, 500, "Delete failed (directory not empty?)");
   else               send_ok_json(fd);
 }
 
 static void h_mkdir(int fd, const char *rel)
 {
-  if (!rel[0]) { send_text(fd, 400, "Name fehlt"); return; }
+  if (!rel[0]) { send_text(fd, 400, "Name missing"); return; }
   char full[HTTPD_FULL_MAX];
   full_path(rel, full, sizeof(full));
   sdc_lock();
   FRESULT r = f_mkdir(full);
   sdc_unlock();
-  if (r != FR_OK) send_text(fd, 500, "Verzeichnis kann nicht angelegt werden");
+  if (r != FR_OK) send_text(fd, 500, "Cannot create directory");
   else            send_ok_json(fd);
 }
 
@@ -676,19 +658,19 @@ static int drive_param(const char *query)
 static void h_ins(int fd, const char *query, const char *rel)
 {
   int d = drive_param(query);
-  if (d < 0) { send_text(fd, 400, "Unbekanntes Laufwerk"); return; }
+  if (d < 0) { send_text(fd, 400, "Unknown drive"); return; }
   config_fsel_t *fs = s_fsel[d];
   if (!drive_active(d)) {
-    send_text(fd, 409, d <= 3 ? "Laufwerk ist nicht aktiv. Im OSD unter Storage -> Drives mehr Laufwerke "
-                                "einstellen und mit Settings -> Save settings speichern."
-                              : "Festplatten sind aus. Im OSD unter Storage -> IDE einschalten.");
+    send_text(fd, 409, d <= 3 ? "Drive is not enabled. Increase Storage -> Drives in the OSD "
+                                "and store it with Settings -> Save settings."
+                              : "Hard disks are disabled. Enable Storage -> IDE in the OSD.");
     return;
   }
 
   const char *slash = strrchr(rel, '/');
   const char *base = slash ? slash + 1 : rel;
-  if (!base[0]) { send_text(fd, 400, "Dateiname fehlt"); return; }
-  if (!ext_ok(base, fs->ext)) { send_text(fd, 400, "Falsche Dateiendung für dieses Laufwerk"); return; }
+  if (!base[0]) { send_text(fd, 400, "File name missing"); return; }
+  if (!ext_ok(base, fs->ext)) { send_text(fd, 400, "Wrong file extension for this drive"); return; }
 
   char full[HTTPD_FULL_MAX];
   full_path(rel, full, sizeof(full));
@@ -696,10 +678,10 @@ static void h_ins(int fd, const char *query, const char *rel)
   sdc_lock();
   FRESULT r = f_stat(full, &fno);
   sdc_unlock();
-  if (r != FR_OK || (fno.fattrib & AM_DIR)) { send_text(fd, 404, "Datei nicht gefunden"); return; }
+  if (r != FR_OK || (fno.fattrib & AM_DIR)) { send_text(fd, 404, "File not found"); return; }
 
-  // Arbeitsverzeichnis des Laufwerks auf den Ordner der Datei setzen,
-  // dann einlegen wie im OSD-Menü
+  // set the drive's working directory to the file's folder,
+  // then insert like the OSD file selector does
   char dirpath[HTTPD_FULL_MAX];
   if (slash) snprintf(dirpath, sizeof(dirpath), "%s/%.*s", CARD_MOUNTPOINT, (int)(slash - rel), rel);
   else       snprintf(dirpath, sizeof(dirpath), "%s", CARD_MOUNTPOINT);
@@ -707,19 +689,33 @@ static void h_ins(int fd, const char *query, const char *rel)
 
   char name[HTTPD_PATH_MAX];
   snprintf(name, sizeof(name), "%s", base);
-  if (sdc_image_open(d, name) != 0) { send_text(fd, 500, "Einlegen fehlgeschlagen"); return; }
-  if (fs->action) sys_run_action(fs->action);   // z. B. Reset nach HDF-Wechsel
-  debugf("HTTP: Laufwerk %d <- %s", d, rel);
+  if (sdc_image_open(d, name) != 0) { send_text(fd, 500, "Insert failed"); return; }
+  if (fs->action) sys_run_action(fs->action);   // e.g. reset after HDF change
+  debugf("HTTP: drive %d <- %s", d, rel);
   send_ok_json(fd);
 }
 
 static void h_ej(int fd, const char *query)
 {
   int d = drive_param(query);
-  if (d < 0) { send_text(fd, 400, "Unbekanntes Laufwerk"); return; }
+  if (d < 0) { send_text(fd, 400, "Unknown drive"); return; }
   sdc_image_open(d, NULL);
-  debugf("HTTP: Laufwerk %d ausgeworfen", d);
+  debugf("HTTP: drive %d ejected", d);
   send_ok_json(fd);
+}
+
+// LED inputs GP8/GP9 (only with PS2_LED_PINS), polled by the page several
+// times per second, so the reply is kept tiny
+static void h_led(int fd)
+{
+  char b[24];
+#if defined(ENABLE_PS2_KBD) && PS2_LED_PINS
+  int n = snprintf(b, sizeof(b), "{\"l\":%u}", ps2kbd_led_pins(400));
+#else
+  int n = snprintf(b, sizeof(b), "{\"l\":-1}");
+#endif
+  send_head(fd, 200, "application/json", n, NULL);
+  sock_sink(fd, b, (size_t)n);
 }
 
 static void h_reset(int fd)
@@ -736,22 +732,22 @@ static void h_reset(int fd)
   send_ok_json(fd);
 }
 
-/* ---- eine Verbindung bearbeiten ------------------------------------- */
+/* ---- handle one connection ----------------------------------------- */
 static void handle(int fd)
 {
   set_timeout(fd, HDR_TIMEOUT_MS);
 
-  // Header lesen bis Leerzeile
+  // read headers up to the empty line
   size_t len = 0;
   char *eoh = NULL;
   while (len < REQ_MAX) {
     int r = lwip_recv(fd, s_req + len, (int)(REQ_MAX - len), 0);
-    if (r <= 0) return;                     // leere Vorab-Verbindung oder Abbruch
+    if (r <= 0) return;                     // idle pre-connection or abort
     len += (size_t)r;
     s_req[len] = 0;
     if ((eoh = strstr(s_req, "\r\n\r\n"))) break;
   }
-  if (!eoh) { send_text(fd, 400, "Header zu lang"); return; }
+  if (!eoh) { send_text(fd, 400, "Header too long"); return; }
 
   char *body = eoh + 4;
   size_t body_have = len - (size_t)(body - s_req);
@@ -760,7 +756,7 @@ static void handle(int fd)
   char *eol = strstr(s_req, "\r\n");
   *eol = 0;
   char *method, *path, *query;
-  if (!parse_request_line(s_req, &method, &path, &query)) { send_text(fd, 400, "Ungültige Anfrage"); return; }
+  if (!parse_request_line(s_req, &method, &path, &query)) { send_text(fd, 400, "Bad request"); return; }
 
   bool get = !strcmp(method, "GET"), post = !strcmp(method, "POST"), put = !strcmp(method, "PUT");
 
@@ -769,17 +765,18 @@ static void handle(int fd)
     sock_sink(fd, k_page, strlen(k_page));
     return;
   }
-  if (strncmp(path, "/api/", 5)) { send_text(fd, 404, "Nicht gefunden"); return; }
+  if (strncmp(path, "/api/", 5)) { send_text(fd, 404, "Not found"); return; }
   const char *api = path + 5;
 
-  // Pfadparameter, falls vorhanden
+  // path parameter, if any
   char raw[HTTPD_PATH_MAX], rel[HTTPD_PATH_MAX];
   raw[0] = 0;
   bool has_p = query_get(query, "p", raw, sizeof(raw));
-  if (has_p && !norm_rel(raw, rel, sizeof(rel))) { send_text(fd, 403, "Ungültiger Pfad"); return; }
+  if (has_p && !norm_rel(raw, rel, sizeof(rel))) { send_text(fd, 403, "Invalid path"); return; }
   if (!has_p) rel[0] = 0;
 
-  if (get && !strcmp(api, "status"))         h_status(fd);
+  if (get && !strcmp(api, "led"))            h_led(fd);
+  else if (get && !strcmp(api, "status"))    h_status(fd);
   else if (get && !strcmp(api, "ls"))        h_ls(fd, rel);
   else if (get && !strcmp(api, "dl"))        h_dl(fd, rel);
   else if (put && !strcmp(api, "up"))        h_up(fd, rel, clen, body, body_have);
@@ -788,17 +785,17 @@ static void handle(int fd)
   else if (post && !strcmp(api, "ins"))      h_ins(fd, query, rel);
   else if (post && !strcmp(api, "ej"))       h_ej(fd, query);
   else if (post && !strcmp(api, "reset"))    h_reset(fd);
-  else send_text(fd, 404, "Unbekannte Funktion");
+  else send_text(fd, 404, "Unknown function");
 }
 
 static void httpd_thread(void *arg)
 {
   (void)arg;
-  while (netif_default == NULL)            // warten bis lwIP und Netz bereit
+  while (netif_default == NULL)            // wait until lwIP and network are up
     vTaskDelay(pdMS_TO_TICKS(200));
 
   int lfd = lwip_socket(AF_INET, SOCK_STREAM, 0);
-  if (lfd < 0) { debugf("HTTP: kein Socket"); vTaskDelete(NULL); return; }
+  if (lfd < 0) { debugf("HTTP: no socket"); vTaskDelete(NULL); return; }
   struct sockaddr_in sa;
   memset(&sa, 0, sizeof(sa));
   sa.sin_family = AF_INET;
@@ -807,12 +804,12 @@ static void httpd_thread(void *arg)
   int one = 1;
   lwip_setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   if (lwip_bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || lwip_listen(lfd, 4) < 0) {
-    debugf("HTTP: Port %d nicht verfügbar", HTTP_PORT);
+    debugf("HTTP: port %d not available", HTTP_PORT);
     lwip_close(lfd);
     vTaskDelete(NULL);
     return;
   }
-  debugf("HTTP: Webserver auf Port %d", HTTP_PORT);
+  debugf("HTTP: web server on port %d", HTTP_PORT);
 
   for (;;) {
     int fd = lwip_accept(lfd, NULL, NULL);
@@ -824,7 +821,7 @@ static void httpd_thread(void *arg)
     } else {
       static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
       lwip_send(fd, busy, sizeof(busy) - 1, 0);
-      debugf("HTTP: kein Speicher frei");
+      debugf("HTTP: out of memory");
     }
     if (s_req)  vPortFree(s_req);
     if (s_xbuf) vPortFree(s_xbuf);
@@ -837,7 +834,7 @@ void httpd_init(void)
 {
   if (xTaskCreate(httpd_thread, "httpd", HTTPD_STACK_WORDS, NULL,
                   configMAX_PRIORITIES - 3, NULL) != pdPASS)
-    debugf("HTTP: Task konnte nicht gestartet werden");
+    debugf("HTTP: cannot start task");
 }
 
 #endif // HTTPD_HOST_TEST

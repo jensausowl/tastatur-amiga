@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
-# Erzeugt httpd_page.h aus httpd_page.html (Weboberfläche als C-String)
+# generates httpd_page.h from httpd_page.html (web UI as a C string)
 import re, sys
 src = open(sys.argv[1] if len(sys.argv) > 1 else "httpd_page.html", encoding="utf-8").read()
-# Einrückungen am Zeilenanfang entfernen, spart Flash
+# strip indentation, saves flash
 src = "\n".join(l.strip() for l in src.splitlines() if l.strip())
-out = ['// automatisch erzeugt aus httpd_page.html mit mkpage.py - nicht von Hand ändern',
+out = ['// generated from httpd_page.html by mkpage.py - do not edit',
        'static const char k_page[] =']
 for line in src.split("\n"):
     b = (line + "\n").encode("utf-8")
@@ -19,4 +19,4 @@ for line in src.split("\n"):
     out.append('  "' + s + '"')
 out[-1] += ";"
 open("httpd_page.h", "w").write("\n".join(out) + "\n")
-print("httpd_page.h:", len(src.encode()), "Bytes")
+print("httpd_page.h:", len(src.encode()), "bytes")

@@ -6,8 +6,10 @@
 
 > *English summary:* A NanoMig (FPGA Amiga) on a Sipeed Tang Nano 20K plus a Raspberry Pi Pico 2 W (FPGA-Companion firmware)
 > built into an old HP PS/2 keyboard. This repository adds a **PS/2 keyboard driver** (with LEDs and HP multimedia keys) and a
-> **web interface** (upload/insert/eject disk images from the browser) to the FPGA-Companion, plus **TangFlash**, a Linux GUI
-> to switch cores (Amiga, Atari ST, C64, VIC-20, C16/Plus4, Atari 2600). Documentation is in German.
+> **web interface** (upload/insert/eject disk images from the browser, English/German UI) to the FPGA-Companion, plus
+> **TangFlash**, a Linux GUI to switch cores (Amiga, Atari ST, C64, VIC-20, C16/Plus4, Atari 2600). The PS/2 driver is part of
+> the official FPGA-Companion since December 2026 ([PR #258](https://github.com/MiSTle-Dev/FPGA-Companion/pull/258),
+> `-DPS2_KBD=ON`). Documentation is in German.
 
 ---
 
@@ -19,8 +21,11 @@ Hinten raus gehen nur HDMI, zwei Joystickports, die USB-Maus, microSD und Strom.
 Eigene Erweiterungen der [FPGA-Companion](https://github.com/MiSTle-Dev/FPGA-Companion)-Firmware:
 
 - **PS/2-Tastatur direkt am Pico**, mit Tastatur-LEDs (Power, Festplatte, Caps) und HP-Sondertasten (Reset, OSD, Diskwechsel, Lautstärke)
-- **Web-Oberfläche:** Disks im Browser hochladen, einlegen, auswerfen, Reset. Funktioniert mit allen Kernen.
+- **Web-Oberfläche:** Disks im Browser hochladen, einlegen, auswerfen, Reset, mit LED-Anzeige. Deutsch oder Englisch, je nach Browsersprache. Funktioniert mit allen Kernen.
 - **TangFlash:** Kernwechsel per Klick unter Linux, ROMs bleiben dabei im Flash erhalten
+
+Der PS/2-Treiber ist seit Dezember 2026 **offiziell Teil des FPGA-Companion**
+([Pull Request #258](https://github.com/MiSTle-Dev/FPGA-Companion/pull/258), Build-Option `-DPS2_KBD=ON`).
 
 | Innenleben | Web-Oberfläche |
 |---|---|
@@ -34,10 +39,13 @@ Fertige Firmware, TangFlash-Installer und die PDF-Doku gibt es unter **[Releases
 
 | Datei | Für |
 |---|---|
-| `fpga_companion_pico2w_ps2-1.2.0_web-1.0.8.uf2` | **Pico 2 W:** PS/2-Tastatur + Web-Oberfläche (empfohlen) |
+| `fpga_companion_pico2w_ps2-1.3.1_web-1.2.0.uf2` | **Pico 2 W:** PS/2-Tastatur + Web-Oberfläche (empfohlen) |
 | `fpga_companion_picow_ps2-1.2.0.uf2` | **Pico W:** PS/2-Tastatur, ohne Web-Oberfläche (zu wenig RAM) |
 | `tangflash_install.sh` | TangFlash für Linux Mint / Ubuntu |
 | `Tastatur-Amiga_Projektdokumentation.pdf` | komplette Doku mit Verdrahtungsplan |
+
+**Windows:** Für Windows gibt es **EasyTang Flash** von FrankyByte ([franky-net.de](https://www.franky-net.de)).
+Es flasht Kerne und ROMs und spielt auch diese Pico-Firmware auf.
 
 **Pico flashen:** BOOTSEL gedrückt halten, Pico per USB anstecken und die `.uf2`-Datei auf das Laufwerk `RP2350` (Pico 2 W) bzw. `RPI-RP2` (Pico W) ziehen.
 Ein Datenkabel nehmen, kein reines Ladekabel.
@@ -95,7 +103,7 @@ Die Scancodes (Set 2) werden in USB-HID umgesetzt. Deshalb funktioniert die Tast
 | E0 1C | OSD direkt in der Festplatten-Auswahl DH0: |
 | E0 23 / 21 / 32 | Stumm / Leiser / Lauter |
 
-Andere Tastaturen haben andere Sondertasten. Unbelegte Tasten meldet die Firmware im Telnet-Log („Taste ohne Belegung: E0 xx“).
+Andere Tastaturen haben andere Sondertasten. Unbelegte Tasten meldet die Firmware im Telnet-Log („PS2: unmapped key: E0 xx“).
 Die Tabelle `special_keys[]` in [`firmware/ps2kbd.c`](firmware/ps2kbd.c) lässt sich leicht anpassen.
 
 ---
@@ -115,7 +123,7 @@ PASS=MeinPasswort
 
 - `MeinWLAN` und `MeinPasswort` durch die eigenen Daten ersetzen (nur 2,4 GHz)
 - SD-Karte einstecken, Tang einschalten. Nach dem Verbinden zeigt das OSD
-  kurz die IP-Adresse an.
+  15 Sekunden lang die IP-Adresse an.
 - Die IP findet man auch im Router (Gerät „PicoW“) oder mit TangFlash
   („Pico im WLAN“).
 - Feste IP statt DHCP: `MODE=manual` und `IP=`, `MASK=`, `GW=`, `DNS=`
@@ -138,6 +146,11 @@ Im Browser **`http://<IP des Pico>/`** öffnen. Mit `http://` eingeben, sonst ma
 - „Einlegen in …“ bietet nur Laufwerke an, die zur Dateiendung passen
 - Titel, Laufwerke und Endungen kommen vom geflashten Kern. Getestet mit NanoMig, MiSTeryNano (Atari ST), C64Nano und C16Nano.
 - Beim NanoMig erscheinen nur die im OSD aktiven Laufwerke, und die Liste passt sich in Echtzeit an
+- Sprache: Deutsch oder Englisch, automatisch nach Browsersprache
+- **LED-Anzeige** oben rechts (liest GP8/GP9, also die LED-Pins des Tang):
+  - NanoMig: grün **Power**, rot **Festplatte** bei Zugriff auf DH0/DH1
+  - C64, C16/Plus4, VIC-20: rot **Floppy** bei 1541-Zugriff. Das hängt vom Kern ab: Er muss die
+    1541-LED auf Tang-Pin 15 ausgeben. Mit C64Nano v2.9.13 bleibt sie dunkel.
 
 **Alle vier Floppys beim NanoMig:** OSD (F12) → *Storage → Drives* auf 4 stellen → *Settings → Save settings* → Reset.
 
@@ -182,13 +195,16 @@ Der Installer richtet Python/Tk, openFPGALoader, Startmenü, Schreibtisch-Symbol
 ```bash
 git clone https://github.com/MiSTle-Dev/FPGA-Companion
 cd FPGA-Companion
-git checkout a300986414e5fbf1d25057611c35a82690996f05
+git checkout 47ca358
+git submodule update --init
 git apply /pfad/zu/fpga-companion_ps2kbd_web.patch
 cd src/rp2040 && mkdir build && cd build
-cmake -G Ninja -DBOARD=PICO2 ..      # Pico 2 W: PS/2 + Web    (Pico W: -DBOARD=PICO, ohne Web)
-ninja                                # -> fpga_companion.uf2
+cmake -G Ninja -DBOARD=PICO2 -DPS2_KBD=ON -DPS2_LED_PINS=ON -DHTTPD=ON ..   # Pico 2 W: PS/2 + Web
+# Pico W: cmake -G Ninja -DBOARD=PICO -DPS2_KBD=ON -DPS2_LED_PINS=ON ..    (ohne Web)
+ninja                                                                        # -> fpga_companion.uf2
 ```
-Für Pico-SDK, TinyUSB und PIO-USB gelten die Hinweise des FPGA-Companion.
+Alle Erweiterungen sind Build-Optionen und standardmäßig aus (`#ifdef ENABLE_PS2_KBD` / `ENABLE_HTTPD`).
+Für Pico-SDK, TinyUSB (ab 0.20) und PIO-USB gelten die Hinweise des FPGA-Companion.
 Wer die Web-Oberfläche anpassen will: `httpd_page.html` ändern, `python3 mkpage.py httpd_page.html` ausführen und neu bauen.
 
 ---
@@ -220,15 +236,15 @@ und antworte dort, so finden auch andere die Antwort.
   Sie werden hier nur beschreibend verwendet. Dies ist ein privates, nicht-kommerzielles Hobbyprojekt ohne Verbindung zu diesen Firmen.
 - **Ohne Gewähr:** Nachbau und Nutzung auf eigene Gefahr. Für Schäden an Hardware, Daten oder sonstige Folgen wird keine Haftung übernommen.
   Für die Software gilt zusätzlich der Gewährleistungsausschluss der Apache-Lizenz.
-- **Änderungen am FPGA-Companion:** Die geänderten Originaldateien sind im Patch jeweils oben gekennzeichnet („GEÄNDERT von Jens aus OWL“).
-  Neue Dateien tragen einen SPDX-Lizenzkopf.
+- **Änderungen am FPGA-Companion:** Welche Originaldateien geändert wurden, zeigt der Patch in `firmware/`.
+  Jede Änderung darin steht in einem `#ifdef ENABLE_PS2_KBD` bzw. `#ifdef ENABLE_HTTPD`. Neue Dateien tragen einen SPDX-Lizenzkopf.
 
 ## Dank
 
 - [NanoMig](https://github.com/MiSTle-Dev/NanoMig), [FPGA-Companion](https://github.com/MiSTle-Dev/FPGA-Companion)
   und die weiteren Kerne von [MiSTle-Dev](https://github.com/MiSTle-Dev). Ohne deren Arbeit gäbe es dieses Projekt nicht.
 - Sipeed (Tang Nano 20K), [amitools](https://github.com/cnvogelg/amitools), HST Imager, [openFPGALoader](https://github.com/trabucayre/openFPGALoader)
-- **FrankyByte** (YouTube) für die Idee
+- **FrankyByte** (YouTube) für die Idee und EasyTang Flash für Windows
 
 
 ## Lizenz

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -23,42 +23,72 @@ button:hover{border-color:var(--a)}button.w{color:var(--w)}button.pri{background
 #drop.on{border-color:var(--a);color:var(--a)}
 #msg{min-height:20px;font-size:13px}#msg.err{color:var(--w)}
 progress{width:100%;height:8px}
+.led{display:none;align-items:center;gap:6px;font-size:13px;color:var(--m);margin-right:6px}
+.led i{width:12px;height:12px;border-radius:50%;background:var(--l);box-shadow:inset 0 0 2px #0006;transition:background .08s}
+.led.on i{background:#ff3b30;box-shadow:0 0 8px #ff3b30}.led.g.on i{background:#2fd06b;box-shadow:0 0 8px #2fd06b}
 </style>
 </head>
 <body>
 <main>
-<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim">Code und Design by Jens aus OWL</span><span style="flex:1"></span><button class="w" id="rst">Reset</button></header>
-<section><div class="st" id="st">Lade Status …</div></section>
-<section><h2>Laufwerke</h2><table id="drv"></table><div class="dim" id="hint" style="margin-top:8px;font-size:13px"></div></section>
+<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim" data-t="by"></span><span style="flex:1"></span><span class="led g" id="l0"><i></i><span></span></span><span class="led" id="l1"><i></i><span></span></span><button class="w" id="rst" data-t="reset"></button></header>
+<section><div class="st" id="st" data-t="loading"></div></section>
+<section><h2 data-t="drives"></h2><table id="drv"></table><div class="dim" id="hint" style="margin-top:8px;font-size:13px"></div></section>
 <section>
- <div class="bar"><h2 style="margin:0">SD-Karte</h2><span class="crumb" id="cr"></span><span style="flex:1"></span><button id="mk">Neuer Ordner</button></div>
+ <div class="bar"><h2 style="margin:0" data-t="card"></h2><span class="crumb" id="cr"></span><span style="flex:1"></span><button id="mk" data-t="newdir"></button></div>
  <table id="ls"></table>
- <div id="drop">Dateien hierher ziehen oder <a href="#" id="pick">auswählen</a><input type="file" id="fi" multiple hidden></div>
+ <div id="drop"><span data-t="drop"></span> <a href="#" id="pick" data-t="pick"></a><input type="file" id="fi" multiple hidden></div>
  <progress id="pg" value="0" max="1" hidden></progress>
  <div id="msg"></div>
 </section>
 </main>
 <script>
+// UI texts: English default, German if the browser prefers German
+const L={en:{by:'Code and design by Jens aus OWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
+ drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',
+ dirempty:'Folder is empty',del:'Delete',insinto:'Insert into …',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',
+ dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',
+ uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',
+ fdd:'{0} of {1} floppy drives enabled. More: OSD \u2192 Storage \u2192 Drives, then Settings \u2192 Save settings.'},
+de:{by:'Code und Design by Jens aus OWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
+ drop:'Dateien hierher ziehen oder',pick:'auswählen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',
+ dirempty:'Ordner ist leer',del:'Löschen',insinto:'Einlegen in …',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich löschen?',deleted:'{0} gelöscht',
+ dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zurücksetzen?',machine:'Rechner',rstdone:'Reset ausgelöst',
+ uploading:'Lade hoch ({0}/{1}): {2}',uploaded:'{0} Datei(en) hochgeladen',err:'Fehler {0}',lost:'Verbindung unterbrochen',
+ fdd:'{0} von {1} Floppy-Laufwerken aktiv. Mehr: OSD \u2192 Storage \u2192 Drives, dann Settings \u2192 Save settings.'}};
+// German versions of the server error messages
+const SE={'Directory not found':'Verzeichnis nicht gefunden','File not found':'Datei nicht gefunden','Path or length missing':'Pfad oder Länge fehlt',
+ 'File is inserted, eject it first':'Datei ist eingelegt, erst auswerfen','Cannot create file':'Datei kann nicht angelegt werden',
+ 'Upload aborted (card full or connection lost)':'Upload abgebrochen (Karte voll oder Verbindung weg)','Cannot delete the root directory':'Wurzelverzeichnis kann nicht gelöscht werden',
+ 'Delete failed (directory not empty?)':'Löschen fehlgeschlagen (Verzeichnis nicht leer?)','Name missing':'Name fehlt','Cannot create directory':'Verzeichnis kann nicht angelegt werden',
+ 'Unknown drive':'Unbekanntes Laufwerk','Drive is not enabled. Increase Storage -> Drives in the OSD and store it with Settings -> Save settings.':'Laufwerk ist nicht aktiv. Im OSD unter Storage -> Drives mehr Laufwerke einstellen und mit Settings -> Save settings speichern.',
+ 'Hard disks are disabled. Enable Storage -> IDE in the OSD.':'Festplatten sind aus. Im OSD unter Storage -> IDE einschalten.','File name missing':'Dateiname fehlt',
+ 'Wrong file extension for this drive':'Falsche Dateiendung für dieses Laufwerk','Insert failed':'Einlegen fehlgeschlagen','Invalid path':'Ungültiger Pfad'};
+const lang=(navigator.languages||[navigator.language||'en']).map(x=>x.slice(0,2).toLowerCase()).find(x=>L[x])||'en';
+document.documentElement.lang=lang;
+const T=(k,...a)=>L[lang][k].replace(/\{(\d)\}/g,(m,i)=>a[i]);
+const SX=t=>{t=(t||'').trim();return lang=='de'&&SE[t]?SE[t]:t};
+for(const e of document.querySelectorAll('[data-t]'))e.textContent=T(e.dataset.t);
 const $=s=>document.querySelector(s),E=encodeURIComponent;
-let cwd='',drives=[],busy=false;
+let cwd='',drives=[],busy=false,core='';
 function el(t,a,...k){const e=document.createElement(t);for(const x in a||{}){if(x=='on')for(const v in a.on)e.addEventListener(v,a.on[v]);else e[x]=a[x]}for(const c of k)e.append(c);return e}
 function msg(t,err){const m=$('#msg');m.textContent=t||'';m.className=err?'err':''}
-async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());const c=r.headers.get('content-type')||'';return c.includes('json')?r.json():r.text()}
+async function api(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(SX(await r.text()));const c=r.headers.get('content-type')||'';return c.includes('json')?r.json():r.text()}
 function sz(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':(n/1048576).toFixed(1)+' MB'}
 function up(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h+' h '+m+' min'}
 function join(a,b){return a?a+'/'+b:b}
 function ext(n){const i=n.lastIndexOf('.');return i<0?'':n.slice(i+1).toLowerCase()}
 async function status(){
  const s=await api('/api/status');drives=s.drives;
- $('#hint').textContent=s.hint||'';
+ $('#hint').textContent=s.fdd&&s.fdd.on<s.fdd.max?T('fdd',s.fdd.on,s.fdd.max):'';
  if(s.core){$('#core').textContent=s.core;document.title=s.core}
+ core=s.core||'';
  const st=$('#st');st.textContent='';
- const it=[['IP',s.ip],['Laufzeit',up(s.up)],['Freier Speicher',sz(s.heap)],['Firmware',s.fw]];
+ const it=[['IP',s.ip],[T('uptime'),up(s.up)],[T('heap'),sz(s.heap)],['Firmware',s.fw]];
  for(const [k,v] of it)st.append(el('span',{},k+': ',el('b',{textContent:v})));
  const t=$('#drv');t.textContent='';
  for(const d of drives){
-  const name=d.img?el('span',{className:'mono',textContent:d.img+(d.on===false?'  (Laufwerk aus)':'')}):el('span',{className:'dim',textContent:'leer'});
-  const b=d.img?el('button',{textContent:'Auswerfen',on:{click:()=>act('/api/ej?i='+d.i,d.label+' ausgeworfen')}}):'';
+  const name=d.img?el('span',{className:'mono',textContent:d.img+(d.on===false?T('off'):'')}):el('span',{className:'dim',textContent:T('empty')});
+  const b=d.img?el('button',{textContent:T('eject'),on:{click:()=>act('/api/ej?i='+d.i,T('ejected',d.label))}}):'';
   t.append(el('tr',{},el('td',{textContent:d.label}),el('td',{},name),el('td',{className:'r'},b)));
  }
 }
@@ -67,33 +97,49 @@ async function ls(p){
  const cr=$('#cr');cr.textContent='';
  cr.append(el('a',{href:'#',textContent:'/',on:{click:e=>{e.preventDefault();ls('')}}}));
  let acc='';for(const part of cwd?cwd.split('/'):[]){acc=join(acc,part);const q=acc;cr.append(el('a',{href:'#',textContent:part,on:{click:e=>{e.preventDefault();ls(q)}}}),'/')}
- const e=r.e.sort((a,b)=>b.d-a.d||a.n.localeCompare(b.n,'de',{numeric:true}));
+ const e=r.e.sort((a,b)=>b.d-a.d||a.n.localeCompare(b.n,lang,{numeric:true}));
  const t=$('#ls');t.textContent='';
  if(cwd){const pa=cwd.includes('/')?cwd.slice(0,cwd.lastIndexOf('/')):'';t.append(el('tr',{},el('td',{colSpan:3},el('a',{href:'#',textContent:'↑ ..',on:{click:x=>{x.preventDefault();ls(pa)}}}))))}
- if(!e.length)t.append(el('tr',{},el('td',{className:'dim',colSpan:3,textContent:'Ordner ist leer'})));
+ if(!e.length)t.append(el('tr',{},el('td',{className:'dim',colSpan:3,textContent:T('dirempty')})));
  for(const f of e){
   const fp=join(cwd,f.n);
-  if(f.d){t.append(el('tr',{},el('td',{},el('a',{href:'#',textContent:'📁 '+f.n,on:{click:x=>{x.preventDefault();ls(fp)}}})),el('td',{}),el('td',{className:'r'},el('button',{className:'w',textContent:'Löschen',on:{click:()=>rm(fp,f.n)}}))));continue}
+  if(f.d){t.append(el('tr',{},el('td',{},el('a',{href:'#',textContent:'📁 '+f.n,on:{click:x=>{x.preventDefault();ls(fp)}}})),el('td',{}),el('td',{className:'r'},el('button',{className:'w',textContent:T('del'),on:{click:()=>rm(fp,f.n)}}))));continue}
   const fit=drives.filter(d=>d.on!==false&&(!d.ext.length||d.ext.includes(ext(f.n))));
   let ins='';
-  if(fit.length){ins=el('select',{on:{change:x=>{const i=x.target.value;x.target.selectedIndex=0;if(i!=='')act('/api/ins?i='+i+'&p='+E(fp),f.n+' eingelegt')}}},el('option',{value:'',textContent:'Einlegen in …'}));for(const d of fit)ins.append(el('option',{value:d.i,textContent:d.label}))}
+  if(fit.length){ins=el('select',{on:{change:x=>{const i=x.target.value;x.target.selectedIndex=0;if(i!=='')act('/api/ins?i='+i+'&p='+E(fp),T('inserted',f.n))}}},el('option',{value:'',textContent:T('insinto')}));for(const d of fit)ins.append(el('option',{value:d.i,textContent:d.label}))}
   t.append(el('tr',{},el('td',{className:'mono',textContent:f.n}),el('td',{className:'r dim',textContent:sz(f.s)}),
-   el('td',{className:'r'},ins,' ',el('a',{href:'/api/dl?p='+E(fp),textContent:'Laden'}),' ',el('button',{className:'w',textContent:'Löschen',on:{click:()=>rm(fp,f.n)}}))));
+   el('td',{className:'r'},ins,' ',el('a',{href:'/api/dl?p='+E(fp),textContent:T('dl')}),' ',el('button',{className:'w',textContent:T('del'),on:{click:()=>rm(fp,f.n)}}))));
  }
 }
 async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}
-function rm(p,n){if(confirm(n+' wirklich löschen?'))act('/api/rm?p='+E(p),n+' gelöscht')}
-$('#mk').onclick=()=>{const n=prompt('Name des neuen Ordners:');if(n)act('/api/mkdir?p='+E(join(cwd,n)),'Ordner angelegt')};
-$('#rst').onclick=()=>{if(confirm(($('#core').textContent||'Rechner')+' jetzt zurücksetzen?'))act('/api/reset','Reset ausgelöst')};
+function rm(p,n){if(confirm(T('confdel',n)))act('/api/rm?p='+E(p),T('deleted',n))}
+$('#mk').onclick=()=>{const n=prompt(T('dirname'));if(n)act('/api/mkdir?p='+E(join(cwd,n)),T('dirmade'))};
+$('#rst').onclick=()=>{if(confirm(T('confrst',$('#core').textContent||T('machine'))))act('/api/reset',T('rstdone'))};
 function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));
- x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg('Lade hoch ('+(i+1)+'/'+n+'): '+f.name)};
- x.onload=()=>x.status==200?ok():no(new Error(x.responseText||'Fehler '+x.status));x.onerror=()=>no(new Error('Verbindung unterbrochen'));x.send(f)})}
+ x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg(T('uploading',i+1,n,f.name))};
+ x.onload=()=>x.status==200?ok():no(new Error(SX(x.responseText)||T('err',x.status)));x.onerror=()=>no(new Error(T('lost')));x.send(f)})}
 async function upload(files){if(busy||!files.length)return;busy=true;$('#pg').hidden=false;
- try{for(let i=0;i<files.length;i++)await put(files[i],i,files.length);msg(files.length+' Datei(en) hochgeladen')}catch(e){msg(e.message,1)}
+ try{for(let i=0;i<files.length;i++)await put(files[i],i,files.length);msg(T('uploaded',files.length))}catch(e){msg(e.message,1)}
  $('#pg').hidden=true;busy=false;await ls(cwd)}
 $('#pick').onclick=e=>{e.preventDefault();$('#fi').click()};$('#fi').onchange=e=>upload([...e.target.files]);
 const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';
 dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};
+// LED display: GP8/GP9 of the companion (power/disk LED of the FPGA).
+// NanoMig: GP8 = power, GP9 = HDD; C64/C16/VIC-20 cores: GP8 = 1541 LED
+function ledcfg(){return core.startsWith('NanoMig')?[['power',1],['hdd',0]]:[['floppy',0],null]}
+let ledOff=false,ledRun=false;
+async function leds(){
+ if(ledOff||busy||ledRun||document.hidden)return;
+ ledRun=true;
+ try{const r=await api('/api/led');if(r.l<0){ledOff=true;return}
+  const c=ledcfg();
+  for(let i=0;i<2;i++){const e=$('#l'+i);
+   if(!c[i]){e.style.display='none';continue}
+   e.style.display='inline-flex';e.className='led'+(c[i][1]?' g':'')+(r.l>>i&1?' on':'');
+   e.lastChild.textContent=T(c[i][0])}
+ }catch(e){}
+ ledRun=false}
+setInterval(leds,400);
 (async()=>{try{await status();await ls('')}catch(e){msg(e.message,1)}
  setInterval(()=>{if(!busy)status().catch(()=>{})},5000)})();
 </script>
