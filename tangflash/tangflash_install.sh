@@ -1,13 +1,14 @@
 #!/bin/bash
-# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL
 # =====================================================================
 #  TangFlash - Installer für Linux Mint
 #  Kern-Umschalter für den Tang Nano 20K (Amiga, Atari, C64, VIC-20 ...)
 #
 #  Aufruf:   bash tangflash_install.sh
 #
-#  Version 1.2.0
+#  Version 1.3.0
 #  Changelog:
+#    1.3.0  Neuer Reiter "Pico-Firmware": neueste .uf2 von GitHub laden und auf den Pico kopieren
 #    1.2.0  Download funktioniert auch beim GitHub-Abfragelimit (Fehler 403)
 #    1.1.1  "Code und Design by Jens aus OWL" im Programmfenster
 #    1.1.0  TangFlash zeigt die IP des Pico im WLAN und öffnet die Web-Oberfläche
@@ -34,7 +35,7 @@ fi
 # --- Programm schreiben
 cat > "$APPDIR/tangflash.py" <<'PYEOF'
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL
 # -*- coding: utf-8 -*-
 """
 TangFlash - Kern-Umschalter für den Tang Nano 20K (Linux Mint)
@@ -43,13 +44,19 @@ Ein Klick auf einen Computer (Amiga, Atari, C64 ...) lädt den passenden
 Kern von GitHub und flasht ihn mit openFPGALoader in den Tang Nano 20K.
 Die ROMs (Kickstart, TOS, 1541-DOS) liegen an eigenen Adressen im Flash
 und müssen nur einmal geschrieben werden (Reiter "ROMs").
+Reiter "Pico-Firmware": lädt die neueste Pico-Firmware (PS/2 + Web) aus
+dem Tastatur-Amiga-Release und kopiert sie auf den Pico im BOOTSEL-Modus.
 
 Benötigt:  python3, python3-tk, openFPGALoader
 Start:     python3 tangflash.py
 
-Version 1.2.0
+Version 1.3.0
 
 Changelog:
+  1.3.0  Neuer Reiter "Pico-Firmware": neueste .uf2 von GitHub laden
+         (Jensausowl/tastatur-amiga), Pico im BOOTSEL-Modus automatisch
+         erkennen (RP2350 / RPI-RP2) und die Firmware draufkopieren;
+         Prüfung, ob die .uf2 zum Pico-Typ passt; Name jetzt "JaOWL"
   1.2.0  Download klappt auch ohne GitHub-API: bei Fehler 403/429 (Abfragelimit,
          z. B. bei geteilter IPv4 im Kabel-/Glasfasernetz) werden Version und
          Dateien direkt von der Release-Webseite gelesen; genauere Fehlermeldung
@@ -84,7 +91,7 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # ---------------------------------------------------------------- Pfade
 HOME = os.path.expanduser("~")
@@ -147,7 +154,61 @@ ROMS = [
 ]
 
 
+# Pico-Firmware aus dem Tastatur-Amiga-Release
+PICO_REPO = "Jensausowl/tastatur-amiga"
+# id, Anzeige, Muster für den Dateinamen, Laufwerksname im BOOTSEL-Modus, UF2-Familien
+PICO_TYPES = [
+    ("pico2w", "Pico 2 W  –  PS/2-Tastatur + Web-Oberfläche (empfohlen)",
+     r"pico2w.*web.*\.uf2$", "RP2350", (0xe48bff59, 0xe48bff57, 0xe48bff5a)),
+    ("picow",  "Pico W  –  PS/2-Tastatur, ohne Web-Oberfläche",
+     r"picow_ps2.*\.uf2$", "RPI-RP2", (0xe48bff56,)),
+]
+UF2_MAGIC0, UF2_MAGIC1 = 0x0A324655, 0x9E5D5157
+
+
 # ================================================================ Hilfen
+def uf2_check(path, pt):
+    """Prüft eine .uf2: Format und Prozessor-Familie passend zum Pico-Typ.
+    Rückgabe: Fehlertext oder None."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            blk = f.read(512)
+    except OSError as e:
+        return "Datei nicht lesbar: %s" % e
+    if size < 512 or size % 512 or len(blk) < 512:
+        return "Das ist keine gültige .uf2-Datei (falsche Größe)."
+    m0, m1, flags = (int.from_bytes(blk[i:i + 4], "little") for i in (0, 4, 8))
+    if m0 != UF2_MAGIC0 or m1 != UF2_MAGIC1:
+        return "Das ist keine .uf2-Datei für den Pico."
+    fam = int.from_bytes(blk[28:32], "little") if flags & 0x2000 else None
+    if fam is not None and fam not in pt[4]:
+        other = next((t for t in PICO_TYPES if fam in t[4]), None)
+        return ("Die Datei ist für einen anderen Pico (%s) gebaut." % other[1].split("  ")[0]
+                if other else "Die Datei passt nicht zum gewählten Pico.")
+    return None
+
+
+def find_bootsel_drives():
+    """Sucht eingehängte Pico-Laufwerke im BOOTSEL-Modus.
+    Rückgabe: Liste von (Laufwerksname, Pfad)."""
+    user = os.environ.get("USER", "")
+    bases = ["/media/%s" % user, "/run/media/%s" % user, "/media"]
+    found, seen = [], set()
+    for b in bases:
+        try:
+            names = os.listdir(b)
+        except OSError:
+            continue
+        for n in names:
+            d = os.path.join(b, n)
+            if d in seen or not os.path.isfile(os.path.join(d, "INFO_UF2.TXT")):
+                continue
+            seen.add(d)
+            found.append((n, d))
+    return found
+
+
 def load_cfg():
     try:
         with open(CFG_FILE) as f:
@@ -398,8 +459,8 @@ def check_rom(path, sizes, kind):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("TangFlash %s - Tang Nano 20K Kern-Umschalter - Code und Design by Jens aus OWL" % VERSION)
-        self.geometry("980x720")
+        self.title("TangFlash %s - Tang Nano 20K Kern-Umschalter - Code und Design by JaOWL" % VERSION)
+        self.geometry("980x760")
         self.minsize(900, 640)
         self.cfg = load_cfg()
         self.cfg.setdefault("cores", {})
@@ -437,7 +498,7 @@ class App(tk.Tk):
         self.lbl_loader.pack(side="left")
         self.btn_fix = ttk.Button(top, text="Problem beheben", command=self._fix_dialog)
         self.btn_fix.pack(side="right")
-        tk.Label(top, text="Code und Design by Jens aus OWL", font=("Sans", 9, "italic"),
+        tk.Label(top, text="Code und Design by JaOWL", font=("Sans", 9, "italic"),
                  fg="#6b7570").pack(side="right", padx=12)
         self.lbl_current = ttk.Label(self, text="", padding=(12, 0), font=("Sans", 10, "italic"))
         self.lbl_current.pack(fill="x")
@@ -528,6 +589,44 @@ class App(tk.Tk):
                        command=lambda r=rid: self._flash_rom(r)).pack(side="left", padx=4)
         f2.columnconfigure(2, weight=1)
 
+        # --- Reiter 3: Pico-Firmware
+        f3 = ttk.Frame(nb, padding=(12, 6))
+        nb.add(f3, text="  3. Pico-Firmware  ")
+        self.pico_type = tk.StringVar(value=self.cfg.get("pico_type", "pico2w"))
+        ttk.Label(f3, text="Welcher Pico steckt im Gerät?", font=("Sans", 12, "bold")).pack(anchor="w")
+        for pid, label, *_ in PICO_TYPES:
+            ttk.Radiobutton(f3, text=label, value=pid, variable=self.pico_type,
+                            command=self._pico_changed).pack(anchor="w", pady=1)
+        self.lbl_pfile = ttk.Label(f3, text="", wraplength=860, justify="left")
+        self.lbl_pfile.pack(anchor="w", pady=(6, 2))
+
+        ttk.Label(f3, text="Schritt A - Firmware besorgen (von github.com/%s):" % PICO_REPO).pack(anchor="w")
+        rp = ttk.Frame(f3)
+        rp.pack(anchor="w", pady=4)
+        self.btn_pdl = ttk.Button(rp, text="Neueste Version herunterladen", style="Big.TButton",
+                                  command=self._pico_download)
+        self.btn_pdl.pack(side="left")
+        self.btn_pown = ttk.Button(rp, text="Eigene .uf2 …", command=self._pico_own)
+        self.btn_pown.pack(side="left", padx=8)
+
+        ttk.Label(f3, text="Schritt B - Pico in den BOOTSEL-Modus bringen:").pack(anchor="w", pady=(8, 0))
+        ttk.Label(f3, text="BOOTSEL-Taste am Pico gedrückt halten und den Pico per USB an diesen "
+                  "Rechner anstecken (Datenkabel!). Dann loslassen.\nDer Pico meldet sich als "
+                  "Laufwerk „RP2350“ (Pico 2 W) bzw. „RPI-RP2“ (Pico W).",
+                  foreground="#555", wraplength=860, justify="left").pack(anchor="w")
+        self.lbl_boot = tk.Label(f3, text="", font=("Sans", 11, "bold"), padx=10, pady=4)
+        self.lbl_boot.pack(anchor="w", pady=4)
+
+        ttk.Label(f3, text="Schritt C - Firmware aufspielen:").pack(anchor="w", pady=(4, 0))
+        self.btn_pflash = ttk.Button(f3, text="▶  AUF DEN PICO KOPIEREN", style="Flash.TButton",
+                                     command=self._pico_flash)
+        self.btn_pflash.pack(anchor="w", pady=2, fill="x")
+        ttk.Label(f3, text="Danach startet der Pico von selbst neu. Einstellungen und SD-Karte "
+                  "bleiben erhalten.", foreground="#555").pack(anchor="w")
+        self.boot_drive = None
+        self._pico_refresh()
+        self.after(700, self._poll_bootsel)
+
         # --- Protokoll unten
         bot = ttk.Frame(self, padding=(8, 0, 8, 8))
         bot.pack(fill="both")
@@ -589,6 +688,10 @@ class App(tk.Tk):
         st = "disabled" if self.busy else "normal"
         for b in (self.btn_dl, self.btn_own, self.btn_fix):
             b.config(state=st)
+        if hasattr(self, "btn_pdl"):
+            for b in (self.btn_pdl, self.btn_pown):
+                b.config(state=st)
+            self._pico_buttons()
         info = self.cfg["cores"].get(self.sel)
         ready = info and os.path.isfile(info.get("path", ""))
         self.btn_flash.config(state="normal" if (ready and not self.busy) else "disabled")
@@ -614,6 +717,7 @@ class App(tk.Tk):
                     self.busy = False
                     self._update_buttons()
                     self._refresh_file()
+                    self._pico_refresh()
                     ok, msg = val
                     (messagebox.showinfo if ok else messagebox.showerror)(
                         "Fertig" if ok else "Fehler", msg)
@@ -913,6 +1017,156 @@ class App(tk.Tk):
             q.put(("done", (False, "Schreiben fehlgeschlagen (Code %d).%s\n\nDetails im "
                             "Protokoll unten." % (rc, hint))))
 
+    # ------------------------------------------------------------ Pico-Firmware
+    def _pt(self):
+        return next(t for t in PICO_TYPES if t[0] == self.pico_type.get())
+
+    def _pico_changed(self):
+        self.cfg["pico_type"] = self.pico_type.get()
+        save_cfg(self.cfg)
+        self._pico_refresh()
+
+    def _pico_info(self):
+        info = self.cfg.get("pico_fw", {}).get(self.pico_type.get())
+        return info if info and os.path.isfile(info.get("path", "")) else None
+
+    def _pico_refresh(self):
+        if not hasattr(self, "lbl_pfile"):
+            return
+        info = self._pico_info()
+        if info:
+            self.lbl_pfile.config(text="Bereit: %s\nVersion: %s" %
+                                  (os.path.basename(info["path"]), info.get("tag", "eigene Datei")),
+                                  foreground="#1d6b28")
+        else:
+            self.lbl_pfile.config(text="Noch keine Firmware-Datei. Erst Schritt A ausführen.",
+                                  foreground="#b03a2e")
+        self._pico_buttons()
+
+    def _pico_buttons(self):
+        if not hasattr(self, "btn_pflash"):
+            return
+        ok = self._pico_info() and self.boot_drive and not self.busy
+        self.btn_pflash.config(state="normal" if ok else "disabled")
+
+    def _poll_bootsel(self):
+        drives = find_bootsel_drives()
+        want = self._pt()[3]
+        match = next((d for d in drives if d[0] == want), None)
+        if match:
+            self.boot_drive = match[1]
+            self.lbl_boot.config(text="● Pico im BOOTSEL-Modus gefunden: %s" % match[1],
+                                 bg="#2e8b3a", fg="white")
+        elif drives:
+            self.boot_drive = None
+            self.lbl_boot.config(text="● Gefunden: %s – das passt nicht zum gewählten Pico (erwartet %s)"
+                                 % (drives[0][0], want), bg="#d98c00", fg="white")
+        else:
+            self.boot_drive = None
+            self.lbl_boot.config(text="● Kein Pico im BOOTSEL-Modus", bg="#e3e7ea", fg="#333")
+        self._pico_buttons()
+        self.after(1000, self._poll_bootsel)
+
+    def _pico_download(self):
+        self._start(self._pico_download_worker, self._pt())
+
+    def _pico_download_worker(self, pt):
+        q = self.q
+        try:
+            q.put(("step", "Frage GitHub nach der neuesten Pico-Firmware …"))
+            rel = get_latest_release(PICO_REPO, lambda t: q.put(("log", t)))
+            tag = rel.get("tag_name", "?")
+            assets = rel.get("assets", [])
+            q.put(("log", "%s: Release %s mit %d Dateien" % (PICO_REPO, tag, len(assets))))
+            cands = [a for a in assets if re.search(pt[2], a["name"], re.I)]
+            if not cands:
+                raise RuntimeError("Im neuesten Release ist keine passende .uf2 für den %s."
+                                   % pt[1].split("  ")[0])
+            a = cands[0]
+            target_dir = os.path.join(DL_DIR, "pico", tag)
+            os.makedirs(target_dir, exist_ok=True)
+            dst = os.path.join(target_dir, a["name"])
+            q.put(("step", "Lade %s …" % a["name"]))
+            http_download(a["browser_download_url"], dst, lambda p: q.put(("prog", p)))
+            err = uf2_check(dst, pt)
+            if err:
+                raise RuntimeError(err)
+            self.cfg.setdefault("pico_fw", {})[pt[0]] = {"path": dst, "tag": tag}
+            save_cfg(self.cfg)
+            q.put(("log", "Gespeichert: " + dst))
+            q.put(("step", "Download fertig."))
+            q.put(("prog", 100))
+            q.put(("done", (True, "Firmware %s ist heruntergeladen.\nJetzt Pico in den "
+                            "BOOTSEL-Modus bringen (Schritt B)." % tag)))
+        except urllib.error.HTTPError as e:
+            q.put(("step", "Download fehlgeschlagen."))
+            q.put(("done", (False, "GitHub-Fehler %d.\nBitte später erneut versuchen oder die "
+                            ".uf2 selbst laden und 'Eigene .uf2 …' nutzen." % e.code)))
+        except urllib.error.URLError as e:
+            q.put(("step", "Download fehlgeschlagen."))
+            q.put(("done", (False, "Keine Internetverbindung?\n%s" % e.reason)))
+        except Exception as e:
+            q.put(("step", "Download fehlgeschlagen."))
+            q.put(("done", (False, str(e))))
+
+    def _pico_own(self):
+        pt = self._pt()
+        p = filedialog.askopenfilename(
+            title="Firmware für %s wählen" % pt[1].split("  ")[0],
+            initialdir=os.path.join(HOME, "Downloads"),
+            filetypes=[("Pico-Firmware", "*.uf2"), ("Alle Dateien", "*")])
+        if not p:
+            return
+        err = uf2_check(p, pt)
+        if err:
+            messagebox.showerror("Ungeeignete Datei", err)
+            return
+        self.cfg.setdefault("pico_fw", {})[pt[0]] = {"path": p, "tag": "eigene Datei"}
+        save_cfg(self.cfg)
+        self._pico_refresh()
+
+    def _pico_flash(self):
+        info, drive = self._pico_info(), self.boot_drive
+        if not info or not drive:
+            return
+        err = uf2_check(info["path"], self._pt())
+        if err:
+            messagebox.showerror("Ungeeignete Datei", err)
+            return
+        self._start(self._pico_flash_worker, info["path"], drive)
+
+    def _pico_flash_worker(self, src, drive):
+        q = self.q
+        total = os.path.getsize(src)
+        done = 0
+        name = os.path.basename(src)
+        q.put(("step", "Kopiere %s auf den Pico …" % name))
+        q.put(("log", "Kopiere %s -> %s" % (name, drive)))
+        try:
+            with open(src, "rb") as i, open(os.path.join(drive, name), "wb") as o:
+                while True:
+                    b = i.read(65536)
+                    if not b:
+                        break
+                    o.write(b)
+                    done += len(b)
+                    q.put(("prog", done * 100.0 / total))
+                o.flush()
+                os.fsync(o.fileno())
+        except OSError as e:
+            # der Pico startet nach dem letzten Block sofort neu und das Laufwerk
+            # verschwindet - ein Fehler ganz am Ende ist deshalb normal
+            if done < total:
+                q.put(("step", "Kopieren fehlgeschlagen."))
+                q.put(("done", (False, "Kopieren auf den Pico fehlgeschlagen:\n%s" % e)))
+                return
+        q.put(("prog", 100))
+        q.put(("log", "Firmware übertragen, der Pico startet neu."))
+        q.put(("step", "Fertig - der Pico startet neu."))
+        q.put(("research", 25))
+        q.put(("done", (True, "Die Firmware ist auf dem Pico.\nEr startet jetzt neu.\n\n"
+                        "Den Pico wieder ins Gerät stecken bzw. den Tang einschalten.")))
+
     # ------------------------------------------------------------ Reparatur
     def _search_pico(self, delay=0):
         """Sucht den Pico im Hintergrund (optional verzögert, z. B. nach Kernwechsel)."""
@@ -1019,7 +1273,7 @@ cat > "$DESK" <<EOF
 [Desktop Entry]
 Type=Application
 Name=TangFlash
-Comment=Kern-Umschalter für den Tang Nano 20K - Code und Design by Jens aus OWL
+Comment=Kern-Umschalter für den Tang Nano 20K - Code und Design by JaOWL
 Exec=$BINDIR/tangflash
 Icon=$APPDIR/tangflash.svg
 Terminal=false

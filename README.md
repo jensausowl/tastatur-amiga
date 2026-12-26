@@ -22,7 +22,7 @@ Eigene Erweiterungen der [FPGA-Companion](https://github.com/MiSTle-Dev/FPGA-Com
 
 - **PS/2-Tastatur direkt am Pico**, mit Tastatur-LEDs (Power, Festplatte, Caps) und HP-Sondertasten (Reset, OSD, Diskwechsel, Lautstärke)
 - **Web-Oberfläche:** Disks im Browser hochladen, einlegen, auswerfen, Reset, mit LED-Anzeige. Deutsch oder Englisch, je nach Browsersprache. Funktioniert mit allen Kernen.
-- **TangFlash:** Kernwechsel per Klick unter Linux, ROMs bleiben dabei im Flash erhalten
+- **TangFlash:** Kernwechsel per Klick unter Linux, ROMs bleiben dabei im Flash erhalten, Pico-Firmware per Klick aktualisieren
 
 Der PS/2-Treiber ist seit Dezember 2026 **offiziell Teil des FPGA-Companion**
 ([Pull Request #258](https://github.com/MiSTle-Dev/FPGA-Companion/pull/258), Build-Option `-DPS2_KBD=ON`).
@@ -39,9 +39,9 @@ Fertige Firmware, TangFlash-Installer und die PDF-Doku gibt es unter **[Releases
 
 | Datei | Für |
 |---|---|
-| `fpga_companion_pico2w_ps2-1.3.1_web-1.2.0.uf2` | **Pico 2 W:** PS/2-Tastatur + Web-Oberfläche (empfohlen) |
+| `fpga_companion_pico2w_ps2-1.3.1_web-1.2.1.uf2` | **Pico 2 W:** PS/2-Tastatur + Web-Oberfläche (empfohlen) |
 | `fpga_companion_picow_ps2-1.2.0.uf2` | **Pico W:** PS/2-Tastatur, ohne Web-Oberfläche (zu wenig RAM) |
-| `tangflash_install.sh` | TangFlash für Linux Mint / Ubuntu |
+| `tangflash_install.sh` | TangFlash für Linux Mint / Ubuntu (flasht Kerne, ROMs und die Pico-Firmware) |
 | `Tastatur-Amiga_Projektdokumentation.pdf` | komplette Doku mit Verdrahtungsplan |
 
 **Windows:** Für Windows gibt es **EasyTang Flash** von FrankyByte ([franky-net.de](https://www.franky-net.de)).
@@ -148,7 +148,7 @@ Im Browser **`http://<IP des Pico>/`** öffnen. Mit `http://` eingeben, sonst ma
 - Beim NanoMig erscheinen nur die im OSD aktiven Laufwerke, und die Liste passt sich in Echtzeit an
 - Sprache: Deutsch oder Englisch, automatisch nach Browsersprache
 - **LED-Anzeige** oben rechts (liest GP8/GP9, also die LED-Pins des Tang):
-  - NanoMig: grün **Power**, rot **Festplatte** bei Zugriff auf DH0/DH1
+  - NanoMig: rot **Festplatte** bei Zugriff auf DH0/DH1
   - C64, C16/Plus4, VIC-20: rot **Floppy** bei 1541-Zugriff. Das hängt vom Kern ab: Er muss die
     1541-LED auf Tang-Pin 15 ausgeben. Mit C64Nano v2.9.13 bleibt sie dunkel.
 
@@ -172,6 +172,9 @@ Der Installer richtet Python/Tk, openFPGALoader, Startmenü, Schreibtisch-Symbol
 - **Reiter 1:** Computer wählen → „Neueste Version herunterladen“ (von GitHub) → „In den Tang flashen“
 - **Pico im WLAN:** TangFlash sucht den Pico im Heimnetz, zeigt seine IP an und öffnet die Web-Oberfläche per Knopf (nur Pico 2 W).
 - **Reiter 2:** ROMs einmalig an feste Adressen schreiben. Beim Kernwechsel bleiben sie erhalten.
+- **Reiter 3 – Pico-Firmware:** Pico-Typ wählen → „Neueste Version herunterladen“ (aus diesem Repo) →
+  Pico mit gedrückter BOOTSEL-Taste anstecken → „Auf den Pico kopieren“. TangFlash erkennt das Laufwerk
+  `RP2350` bzw. `RPI-RP2` selbst und prüft, ob die Firmware zum Pico passt.
 
 | Adresse | Inhalt |
 |---|---|

@@ -5,7 +5,7 @@
  * Only built with ENABLE_HTTPD (cmake -DHTTPD=ON). Needs the RAM of a
  * Pico 2 W; on the Pico W the firmware does not fit with it.
  *
- * Version 1.2.0
+ * Version 1.2.1
  *
  * API:
  *   GET  /                     web interface (embedded, English/German)
@@ -29,6 +29,8 @@
  *   - no login: meant for the home network only, do not expose port 80
  *
  * Changelog:
+ *   1.2.1  Name in the page header: "JaOWL"; NanoMig: only the HDD light is
+ *          shown (the power LED pin only reflects the audio filter)
  *   1.2.0  LED display in the browser (e.g. 1541 activity of the C64/C16/VIC-20
  *          cores, power/HDD of NanoMig), read from GP8/GP9 (PS2_LED_PINS)
  *   1.1.0  Ported to current FPGA-Companion, English messages, English/German
@@ -264,7 +266,7 @@ static void out_json_str(out_t *o, const char *s)
 #include "httpd.h"
 
 
-#define HTTPD_VERSION "1.2.0"
+#define HTTPD_VERSION "1.2.1"
 #ifdef ENABLE_PS2_KBD
 #include "rp2040/ps2kbd.h"
 #endif

@@ -76,10 +76,10 @@ index 0000000..0a4405d
 +Code and design by Jens aus OWL - Apache License 2.0
 diff --git a/src/httpd.c b/src/httpd.c
 new file mode 100644
-index 0000000..da6f9bd
+index 0000000..fa46d11
 --- /dev/null
 +++ b/src/httpd.c
-@@ -0,0 +1,840 @@
+@@ -0,0 +1,842 @@
 +/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
 +/*
 + * httpd.c - small web server for the FPGA-Companion (port 80)
@@ -87,7 +87,7 @@ index 0000000..da6f9bd
 + * Only built with ENABLE_HTTPD (cmake -DHTTPD=ON). Needs the RAM of a
 + * Pico 2 W; on the Pico W the firmware does not fit with it.
 + *
-+ * Version 1.2.0
++ * Version 1.2.1
 + *
 + * API:
 + *   GET  /                     web interface (embedded, English/German)
@@ -111,6 +111,8 @@ index 0000000..da6f9bd
 + *   - no login: meant for the home network only, do not expose port 80
 + *
 + * Changelog:
++ *   1.2.1  Name in the page header: "JaOWL"; NanoMig: only the HDD light is
++ *          shown (the power LED pin only reflects the audio filter)
 + *   1.2.0  LED display in the browser (e.g. 1541 activity of the C64/C16/VIC-20
 + *          cores, power/HDD of NanoMig), read from GP8/GP9 (PS2_LED_PINS)
 + *   1.1.0  Ported to current FPGA-Companion, English messages, English/German
@@ -346,7 +348,7 @@ index 0000000..da6f9bd
 +#include "httpd.h"
 +
 +
-+#define HTTPD_VERSION "1.2.0"
++#define HTTPD_VERSION "1.2.1"
 +#ifdef ENABLE_PS2_KBD
 +#include "rp2040/ps2kbd.h"
 +#endif
@@ -940,10 +942,10 @@ index 0000000..c628d63
 +#endif // HTTPD_H
 diff --git a/src/httpd_page.h b/src/httpd_page.h
 new file mode 100644
-index 0000000..55f3fc4
+index 0000000..92ff56e
 --- /dev/null
 +++ b/src/httpd_page.h
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,150 @@
 +// generated from httpd_page.html by mkpage.py - do not edit
 +static const char k_page[] =
 +  "<!DOCTYPE html>\n"
@@ -991,13 +993,13 @@ index 0000000..55f3fc4
 +  "</main>\n"
 +  "<script>\n"
 +  "// UI texts: English default, German if the browser prefers German\n"
-+  "const L={en:{by:'Code and design by Jens aus OWL',reset:'Reset',loading:'Loading status \342\200\246',drives:'Drives',card:'SD card',newdir:'New folder',\n"
++  "const L={en:{by:'Code and design by JaOWL',reset:'Reset',loading:'Loading status \342\200\246',drives:'Drives',card:'SD card',newdir:'New folder',\n"
 +  "drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',\n"
 +  "dirempty:'Folder is empty',del:'Delete',insinto:'Insert into \342\200\246',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',\n"
 +  "dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',\n"
 +  "uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',\n"
 +  "fdd:'{0} of {1} floppy drives enabled. More: OSD \\u2192 Storage \\u2192 Drives, then Settings \\u2192 Save settings.'},\n"
-+  "de:{by:'Code und Design by Jens aus OWL',reset:'Reset',loading:'Lade Status \342\200\246',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',\n"
++  "de:{by:'Code und Design by JaOWL',reset:'Reset',loading:'Lade Status \342\200\246',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',\n"
 +  "drop:'Dateien hierher ziehen oder',pick:'ausw\303\244hlen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',\n"
 +  "dirempty:'Ordner ist leer',del:'L\303\266schen',insinto:'Einlegen in \342\200\246',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich l\303\266schen?',deleted:'{0} gel\303\266scht',\n"
 +  "dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zur\303\274cksetzen?',machine:'Rechner',rstdone:'Reset ausgel\303\266st',\n"
@@ -1073,8 +1075,9 @@ index 0000000..55f3fc4
 +  "const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';\n"
 +  "dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};\n"
 +  "// LED display: GP8/GP9 of the companion (power/disk LED of the FPGA).\n"
-+  "// NanoMig: GP8 = power, GP9 = HDD; C64/C16/VIC-20 cores: GP8 = 1541 LED\n"
-+  "function ledcfg(){return core.startsWith('NanoMig')?[['power',1],['hdd',0]]:[['floppy',0],null]}\n"
++  "// NanoMig: GP9 = HDD (the power LED on pin 15 only shows the audio filter,\n"
++  "// so it is not shown); C64/C16/VIC-20 cores: GP8 = 1541 LED\n"
++  "function ledcfg(){return core.startsWith('NanoMig')?[null,['hdd',0]]:[['floppy',0],null]}\n"
 +  "let ledOff=false,ledRun=false;\n"
 +  "async function leds(){\n"
 +  "if(ledOff||busy||ledRun||document.hidden)return;\n"
@@ -1095,10 +1098,10 @@ index 0000000..55f3fc4
 +  "</html>\n";
 diff --git a/src/httpd_page.html b/src/httpd_page.html
 new file mode 100644
-index 0000000..b89ad48
+index 0000000..196adec
 --- /dev/null
 +++ b/src/httpd_page.html
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,148 @@
 +<!DOCTYPE html>
 +<html lang="en">
 +<head>
@@ -1144,13 +1147,13 @@ index 0000000..b89ad48
 +</main>
 +<script>
 +// UI texts: English default, German if the browser prefers German
-+const L={en:{by:'Code and design by Jens aus OWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
++const L={en:{by:'Code and design by JaOWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
 + drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',
 + dirempty:'Folder is empty',del:'Delete',insinto:'Insert into …',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',
 + dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',
 + uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',
 + fdd:'{0} of {1} floppy drives enabled. More: OSD \u2192 Storage \u2192 Drives, then Settings \u2192 Save settings.'},
-+de:{by:'Code und Design by Jens aus OWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
++de:{by:'Code und Design by JaOWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
 + drop:'Dateien hierher ziehen oder',pick:'auswählen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',
 + dirempty:'Ordner ist leer',del:'Löschen',insinto:'Einlegen in …',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich löschen?',deleted:'{0} gelöscht',
 + dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zurücksetzen?',machine:'Rechner',rstdone:'Reset ausgelöst',
@@ -1226,8 +1229,9 @@ index 0000000..b89ad48
 +const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';
 +dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};
 +// LED display: GP8/GP9 of the companion (power/disk LED of the FPGA).
-+// NanoMig: GP8 = power, GP9 = HDD; C64/C16/VIC-20 cores: GP8 = 1541 LED
-+function ledcfg(){return core.startsWith('NanoMig')?[['power',1],['hdd',0]]:[['floppy',0],null]}
++// NanoMig: GP9 = HDD (the power LED on pin 15 only shows the audio filter,
++// so it is not shown); C64/C16/VIC-20 cores: GP8 = 1541 LED
++function ledcfg(){return core.startsWith('NanoMig')?[null,['hdd',0]]:[['floppy',0],null]}
 +let ledOff=false,ledRun=false;
 +async function leds(){
 + if(ledOff||busy||ledRun||document.hidden)return;

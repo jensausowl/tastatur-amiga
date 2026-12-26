@@ -43,13 +43,13 @@ progress{width:100%;height:8px}
 </main>
 <script>
 // UI texts: English default, German if the browser prefers German
-const L={en:{by:'Code and design by Jens aus OWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
+const L={en:{by:'Code and design by JaOWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
  drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',
  dirempty:'Folder is empty',del:'Delete',insinto:'Insert into …',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',
  dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',
  uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',
  fdd:'{0} of {1} floppy drives enabled. More: OSD \u2192 Storage \u2192 Drives, then Settings \u2192 Save settings.'},
-de:{by:'Code und Design by Jens aus OWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
+de:{by:'Code und Design by JaOWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
  drop:'Dateien hierher ziehen oder',pick:'auswählen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',
  dirempty:'Ordner ist leer',del:'Löschen',insinto:'Einlegen in …',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich löschen?',deleted:'{0} gelöscht',
  dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zurücksetzen?',machine:'Rechner',rstdone:'Reset ausgelöst',
@@ -125,8 +125,9 @@ $('#pick').onclick=e=>{e.preventDefault();$('#fi').click()};$('#fi').onchange=e=
 const dp=$('#drop');dp.ondragover=e=>{e.preventDefault();dp.className='on'};dp.ondragleave=()=>dp.className='';
 dp.ondrop=e=>{e.preventDefault();dp.className='';upload([...e.dataTransfer.files])};
 // LED display: GP8/GP9 of the companion (power/disk LED of the FPGA).
-// NanoMig: GP8 = power, GP9 = HDD; C64/C16/VIC-20 cores: GP8 = 1541 LED
-function ledcfg(){return core.startsWith('NanoMig')?[['power',1],['hdd',0]]:[['floppy',0],null]}
+// NanoMig: GP9 = HDD (the power LED on pin 15 only shows the audio filter,
+// so it is not shown); C64/C16/VIC-20 cores: GP8 = 1541 LED
+function ledcfg(){return core.startsWith('NanoMig')?[null,['hdd',0]]:[['floppy',0],null]}
 let ledOff=false,ledRun=false;
 async function leds(){
  if(ledOff||busy||ledRun||document.hidden)return;
