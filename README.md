@@ -196,6 +196,9 @@ Der Installer richtet Python/Tk, openFPGALoader, Startmenü, Schreibtisch-Symbol
   den Pico wieder im WLAN.
   Ohne WLAN oder mit älterer Firmware: Pico mit gedrückter BOOTSEL-Taste anstecken → „Auf den Pico kopieren“.
   TangFlash erkennt das Laufwerk `RP2350` bzw. `RPI-RP2` selbst und prüft, ob die Firmware zum Pico passt.
+- **Updates (ab 1.5.0):** TangFlash schaut beim Start selbst nach, ob es eine neue Version gibt, und installiert sie
+  auf Knopfdruck. Es meldet auch, wenn im Release eine neuere Pico-Firmware liegt als auf dem Pico läuft, und warnt
+  vor dem Aufspielen einer älteren `.uf2`.
 
 | Adresse | Inhalt |
 |---|---|

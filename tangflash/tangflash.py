@@ -14,9 +14,13 @@ dem Tastatur-Amiga-Release und kopiert sie auf den Pico im BOOTSEL-Modus.
 Benötigt:  python3, python3-tk, openFPGALoader
 Start:     python3 tangflash.py
 
-Version 1.4.1
+Version 1.5.0
 
 Changelog:
+  1.5.0  Sucht beim Start nach Updates (höchstens alle 6 Stunden): neue
+         TangFlash-Version per Klick installieren und neu starten; Hinweis,
+         wenn es neuere Pico-Firmware gibt als auf dem Pico läuft
+         Warnung vor älterer .uf2 als auf dem Pico (kein versehentliches Downgrade)
   1.4.1  Pico wird nach Flashen und Kernwechsel schneller wiedergefunden: die
          bekannte IP wird alle 2 s geprüft, erst nach 40 s das ganze Netz
   1.4.0  Reiter "Pico-Firmware": Knopf "Pico per WLAN in BOOTSEL" (ab Web-
@@ -60,7 +64,7 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 
 # ---------------------------------------------------------------- Pfade
 HOME = os.path.expanduser("~")
@@ -276,6 +280,49 @@ def pico_bootsel(ip):
         return "Der Pico meldet Fehler %d." % e.code
     except (urllib.error.URLError, OSError) as e:
         return "Pico unter %s nicht erreichbar:\n%s" % (ip, getattr(e, "reason", e))
+
+
+def pico_web_version(ip):
+    """Version der Web-Oberfläche auf dem Pico, z. B. "1.3.0", oder None."""
+    try:
+        with urllib.request.urlopen("http://%s/api/status" % ip, timeout=3) as r:
+            st = json.loads(r.read().decode("utf-8", "replace"))
+        m = re.search(r"Web (\d+(?:\.\d+)+)", str(st.get("fw", "")))
+        return m.group(1) if m else None
+    except Exception:
+        return None
+
+
+def ver_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return (0,)
+
+
+UPDATE_EVERY = 6 * 3600          # höchstens alle 6 Stunden bei GitHub nachfragen
+
+
+def check_updates(log):
+    """Neuestes Release lesen: TangFlash-Version aus dem Installer und
+    Version der Pico-Firmware (Web) aus dem Dateinamen der .uf2."""
+    rel = get_latest_release(PICO_REPO, log)
+    info = {"t": time.time(), "tag": rel.get("tag_name", "?")}
+    for a in rel.get("assets", []):
+        n = a["name"]
+        if n == "tangflash_install.sh":
+            req = urllib.request.Request(a["browser_download_url"],
+                                         headers={"User-Agent": "TangFlash/" + VERSION})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                txt = r.read(400000).decode("utf-8", "replace")
+            m = re.search(r'^VERSION = "([0-9.]+)"', txt, re.M)
+            if m:
+                info["tf_ver"] = m.group(1)
+                info["tf_url"] = a["browser_download_url"]
+        m = re.search(r"pico2w.*web-(\d+(?:\.\d+)+)\.uf2$", n, re.I)
+        if m:
+            info["web_ver"] = m.group(1)
+    return info
 
 
 def find_pico(last_ip=None, wait=0):
@@ -494,6 +541,19 @@ class App(tk.Tk):
                  fg="#6b7570").pack(side="right", padx=12)
         self.lbl_current = ttk.Label(self, text="", padding=(12, 0), font=("Sans", 10, "italic"))
         self.lbl_current.pack(fill="x")
+
+        # Update-Hinweise (unsichtbar, bis es etwas Neues gibt)
+        self.upd_bar = tk.Frame(self, bg="#fff3cd", padx=10, pady=4)
+        self.lbl_upd = tk.Label(self.upd_bar, text="", bg="#fff3cd", fg="#5c4400",
+                                font=("Sans", 10, "bold"), justify="left")
+        self.lbl_upd.pack(side="left")
+        ttk.Button(self.upd_bar, text="Später", command=self.upd_bar.pack_forget).pack(side="right")
+        self.btn_upd = ttk.Button(self.upd_bar, text="Jetzt aktualisieren", command=self._self_update)
+        self.btn_upd.pack(side="right", padx=6)
+        self.btn_pupd = ttk.Button(self.upd_bar, text="Zur Pico-Firmware", command=lambda: self.nb.select(2))
+        self.upd_info = {}
+        self.upd_pico = None
+        self.after(1500, self._check_updates)
 
         # Pico im WLAN
         wl = ttk.Frame(self, padding=(10, 4))
@@ -732,6 +792,25 @@ class App(tk.Tk):
                         self.btn_web.config(state="disabled")
                         self.auto_flash_until = time.time() + 25
                         self._pico_buttons()
+                elif kind == "upd":
+                    self.upd_info = val or {}
+                    if val:
+                        self.cfg["upd"] = val
+                        save_cfg(self.cfg)
+                    self._show_updates()
+                elif kind == "pupd":
+                    self.upd_pico = val
+                    self._show_updates()
+                elif kind == "selfupd":
+                    ok, msg, path = val
+                    self.busy = False
+                    self._update_buttons()
+                    if ok:
+                        messagebox.showinfo("Aktualisiert", msg)
+                        os.execv(sys.executable, [sys.executable, path])
+                    else:
+                        self.btn_upd.config(state="normal")
+                        messagebox.showerror("Fehler", msg)
                 elif kind == "research":
                     self._search_pico(delay=val)
                 elif kind == "pico":
@@ -744,6 +823,8 @@ class App(tk.Tk):
                         self.lbl_pico.config(text="Pico im WLAN: %s  (%s)" % (ip, core),
                                              bg="#2e8b3a", fg="white")
                         self.btn_web.config(state="normal")
+                        threading.Thread(target=lambda i=ip: self.q.put(("pupd", pico_web_version(i))),
+                                         daemon=True).start()
                     else:
                         self.pico_ip = None
                         self.lbl_pico.config(text="Pico im WLAN: nicht gefunden (Web-Oberfläche nur mit Pico 2 W)",
@@ -1101,6 +1182,8 @@ class App(tk.Tk):
         if not self._pico_info():
             messagebox.showinfo("Erst Firmware besorgen", "Bitte zuerst Schritt A ausführen.")
             return
+        if not self._pico_downgrade_ok():
+            return
         if not messagebox.askyesno("Pico in BOOTSEL", "Den Pico (%s) jetzt in den BOOTSEL-Modus schalten?\n\n"
                                    "Die Firmware wird danach automatisch kopiert. Der Pico muss per "
                                    "USB an diesem Rechner hängen." % ip):
@@ -1215,6 +1298,96 @@ class App(tk.Tk):
                         "Den Pico wieder ins Gerät stecken bzw. den Tang einschalten.")))
 
     # ------------------------------------------------------------ Reparatur
+    # ------------------------------------------------------------ Updates
+    def _check_updates(self):
+        cached = self.cfg.get("upd") or {}
+        if cached and time.time() - cached.get("t", 0) < UPDATE_EVERY:
+            self.q.put(("upd", cached))
+            return
+
+        def work():
+            try:
+                self.q.put(("upd", check_updates(lambda t: None)))
+            except Exception:
+                self.q.put(("upd", cached))      # offline: alten Stand behalten
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_updates(self):
+        lines = []
+        tf = self.upd_info.get("tf_ver")
+        new_tf = tf and ver_tuple(tf) > ver_tuple(VERSION)
+        if new_tf:
+            lines.append("TangFlash %s ist da (installiert: %s)." % (tf, VERSION))
+        wv = self.upd_info.get("web_ver")
+        new_fw = wv and self.upd_pico and ver_tuple(wv) > ver_tuple(self.upd_pico)
+        if new_fw:
+            lines.append("Neue Pico-Firmware %s (auf dem Pico: %s) - Reiter 3." % (wv, self.upd_pico))
+        if not lines:
+            self.upd_bar.pack_forget()
+            return
+        self.lbl_upd.config(text="\n".join(lines))
+        if new_tf:
+            self.btn_upd.pack(side="right", padx=6)
+        else:
+            self.btn_upd.pack_forget()
+        if new_fw:
+            self.btn_pupd.pack(side="right", padx=6)
+        else:
+            self.btn_pupd.pack_forget()
+        if not self.upd_bar.winfo_ismapped():
+            self.upd_bar.pack(fill="x", padx=8, pady=(4, 0), after=self.lbl_current)
+
+    def _pico_downgrade_ok(self):
+        """Warnt, wenn die gewählte .uf2 älter ist als die Firmware auf dem Pico."""
+        info = self._pico_info()
+        m = re.search(r"web-(\d+(?:\.\d+)+)\.uf2$", os.path.basename(info["path"]), re.I) if info else None
+        if not m or not self.upd_pico or ver_tuple(m.group(1)) >= ver_tuple(self.upd_pico):
+            return True
+        return messagebox.askyesno(
+            "Ältere Firmware", "Die gewählte Datei hat Web %s, auf dem Pico läuft schon %s.\n"
+            "Mit Versionen vor 1.3.0 geht \"Pico per WLAN in BOOTSEL\" danach nicht mehr.\n\n"
+            "Besser erst \"Neueste Version herunterladen\". Trotzdem aufspielen?" % (m.group(1), self.upd_pico),
+            icon="warning", default="no")
+
+    def _self_update(self):
+        url = self.upd_info.get("tf_url")
+        if not url or self.busy:
+            return
+        if not messagebox.askyesno("TangFlash aktualisieren",
+                                   "TangFlash %s jetzt installieren?\nDanach startet TangFlash neu."
+                                   % self.upd_info.get("tf_ver")):
+            return
+        self.btn_upd.config(state="disabled")
+        self._start(self._self_update_worker, url)
+
+    def _self_update_worker(self, url):
+        q = self.q
+        try:
+            q.put(("step", "Lade den neuen TangFlash-Installer …"))
+            dst = os.path.join(DL_DIR, "tangflash_install.sh")
+            os.makedirs(DL_DIR, exist_ok=True)
+            http_download(url, dst, lambda p: q.put(("prog", p)))
+            with open(dst, encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            if not txt.startswith("#!/bin/bash") or "PYEOF" not in txt or "TangFlash" not in txt:
+                raise RuntimeError("Die heruntergeladene Datei ist kein TangFlash-Installer.")
+            q.put(("step", "Installiere …"))
+            p = subprocess.run(["bash", dst], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=300)
+            for l in (p.stdout + p.stderr).splitlines()[-15:]:
+                q.put(("log", l))
+            if p.returncode != 0:
+                raise RuntimeError("Der Installer meldet Fehler (Code %d).\nBitte im Terminal "
+                                   "ausführen:\n\nbash %s" % (p.returncode, dst))
+            path = os.path.join(HOME, ".local", "share", "tangflash", "tangflash.py")
+            if not os.path.isfile(path):
+                path = os.path.abspath(__file__)
+            q.put(("step", "TangFlash ist aktualisiert."))
+            q.put(("selfupd", (True, "TangFlash ist aktualisiert und startet jetzt neu.", path)))
+        except Exception as e:
+            q.put(("step", "Aktualisieren fehlgeschlagen."))
+            q.put(("selfupd", (False, str(e), None)))
+
     def _search_pico(self, delay=0):
         """Sucht den Pico im Hintergrund (optional verzögert, z. B. nach Kernwechsel)."""
         self.btn_search.config(state="disabled")
