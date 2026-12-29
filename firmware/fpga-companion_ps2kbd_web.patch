@@ -1,9 +1,9 @@
 diff --git a/PS2_AND_WEB.md b/PS2_AND_WEB.md
 new file mode 100644
-index 0000000..0a4405d
+index 0000000..fd28eef
 --- /dev/null
 +++ b/PS2_AND_WEB.md
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +# Optional: PS/2 keyboard and web interface
 +
 +Two optional, community maintained extensions. Both are **off by default**
@@ -61,6 +61,8 @@ index 0000000..0a4405d
 +
 +- shows IP, firmware, uptime and all drives of the current core
 +- insert and eject disk images, core reset
++- "Pico update" button: reboots the Pico into BOOTSEL mode (USB drive for
++  a new .uf2), no need to press the BOOTSEL button (`POST /api/bootsel`)
 +- browse the SD card, upload (drag & drop), download, delete, create folders
 +- inserted images are protected against overwriting/deleting
 +
@@ -73,21 +75,21 @@ index 0000000..0a4405d
 +
 +Needs the RAM of a Pico 2 W; with the Pico W the firmware does not fit.
 +
-+Code and design by Jens aus OWL - Apache License 2.0
++Code and design by JaOWL - Apache License 2.0
 diff --git a/src/httpd.c b/src/httpd.c
 new file mode 100644
-index 0000000..fa46d11
+index 0000000..eb5cfcc
 --- /dev/null
 +++ b/src/httpd.c
-@@ -0,0 +1,842 @@
-+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
+@@ -0,0 +1,871 @@
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 +/*
 + * httpd.c - small web server for the FPGA-Companion (port 80)
 + *
 + * Only built with ENABLE_HTTPD (cmake -DHTTPD=ON). Needs the RAM of a
 + * Pico 2 W; on the Pico W the firmware does not fit with it.
 + *
-+ * Version 1.2.1
++ * Version 1.3.0
 + *
 + * API:
 + *   GET  /                     web interface (embedded, English/German)
@@ -101,6 +103,8 @@ index 0000000..fa46d11
 + *   POST /api/ej?i=N           eject drive N
 + *   POST /api/reset            core reset ("reset" action of the core config)
 + *   GET  /api/led              LED inputs GP8/GP9 as {"l":bits}, -1 = not built in
++ *   POST /api/bootsel          reboot the Pico into BOOTSEL (USB drive for a
++ *                              new .uf2), after the reply has been sent
 + *
 + * Design:
 + *   - one FreeRTOS task, connections are handled one after another
@@ -111,6 +115,8 @@ index 0000000..fa46d11
 + *   - no login: meant for the home network only, do not expose port 80
 + *
 + * Changelog:
++ *   1.3.0  POST /api/bootsel and a button in the page: puts the Pico into
++ *          BOOTSEL mode without pressing the BOOTSEL button
 + *   1.2.1  Name in the page header: "JaOWL"; NanoMig: only the HDD light is
 + *          shown (the power LED pin only reflects the audio filter)
 + *   1.2.0  LED display in the browser (e.g. 1541 activity of the C64/C16/VIC-20
@@ -346,9 +352,13 @@ index 0000000..fa46d11
 +#include "menu.h"
 +#include "version.h"
 +#include "httpd.h"
++#if __has_include("pico/bootrom.h")
++#include "pico/bootrom.h"
++#define HTTPD_HAS_BOOTSEL 1
++#endif
 +
 +
-+#define HTTPD_VERSION "1.2.1"
++#define HTTPD_VERSION "1.3.0"
 +#ifdef ENABLE_PS2_KBD
 +#include "rp2040/ps2kbd.h"
 +#endif
@@ -816,6 +826,20 @@ index 0000000..fa46d11
 +  send_ok_json(fd);
 +}
 +
++// BOOTSEL: only a flag here; the reboot happens in httpd_thread() after the
++// reply has been sent and the socket is closed
++static volatile bool s_bootsel;
++static void h_bootsel(int fd)
++{
++#ifdef HTTPD_HAS_BOOTSEL
++  s_bootsel = true;
++  debugf("HTTP: BOOTSEL requested");
++  send_ok_json(fd);
++#else
++  send_text(fd, 501, "BOOTSEL not supported");
++#endif
++}
++
 +/* ---- handle one connection ----------------------------------------- */
 +static void handle(int fd)
 +{
@@ -869,6 +893,7 @@ index 0000000..fa46d11
 +  else if (post && !strcmp(api, "ins"))      h_ins(fd, query, rel);
 +  else if (post && !strcmp(api, "ej"))       h_ej(fd, query);
 +  else if (post && !strcmp(api, "reset"))    h_reset(fd);
++  else if (post && !strcmp(api, "bootsel"))  h_bootsel(fd);
 +  else send_text(fd, 404, "Unknown function");
 +}
 +
@@ -911,6 +936,12 @@ index 0000000..fa46d11
 +    if (s_xbuf) vPortFree(s_xbuf);
 +    s_req = NULL; s_xbuf = NULL;
 +    sock_close(fd);
++#ifdef HTTPD_HAS_BOOTSEL
++    if (s_bootsel) {
++      vTaskDelay(pdMS_TO_TICKS(300));       // let lwIP send the last packets
++      reset_usb_boot(0, 0);                 // does not return
++    }
++#endif
 +  }
 +}
 +
@@ -924,11 +955,11 @@ index 0000000..fa46d11
 +#endif // HTTPD_HOST_TEST
 diff --git a/src/httpd.h b/src/httpd.h
 new file mode 100644
-index 0000000..c628d63
+index 0000000..2ce95aa
 --- /dev/null
 +++ b/src/httpd.h
 @@ -0,0 +1,12 @@
-+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 +/*
 + * httpd.h - small web server for the FPGA-Companion (port 80)
 + *
@@ -942,10 +973,10 @@ index 0000000..c628d63
 +#endif // HTTPD_H
 diff --git a/src/httpd_page.h b/src/httpd_page.h
 new file mode 100644
-index 0000000..92ff56e
+index 0000000..c7f2676
 --- /dev/null
 +++ b/src/httpd_page.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,156 @@
 +// generated from httpd_page.html by mkpage.py - do not edit
 +static const char k_page[] =
 +  "<!DOCTYPE html>\n"
@@ -980,7 +1011,7 @@ index 0000000..92ff56e
 +  "</head>\n"
 +  "<body>\n"
 +  "<main>\n"
-+  "<header class=\"bar\"><h1 id=\"core\">FPGA-Companion</h1><span class=\"dim\" data-t=\"by\"></span><span style=\"flex:1\"></span><span class=\"led g\" id=\"l0\"><i></i><span></span></span><span class=\"led\" id=\"l1\"><i></i><span></span></span><button class=\"w\" id=\"rst\" data-t=\"reset\"></button></header>\n"
++  "<header class=\"bar\"><h1 id=\"core\">FPGA-Companion</h1><span class=\"dim\" data-t=\"by\"></span><span style=\"flex:1\"></span><span class=\"led g\" id=\"l0\"><i></i><span></span></span><span class=\"led\" id=\"l1\"><i></i><span></span></span><button id=\"boot\" data-t=\"boot\"></button><button class=\"w\" id=\"rst\" data-t=\"reset\"></button></header>\n"
 +  "<section><div class=\"st\" id=\"st\" data-t=\"loading\"></div></section>\n"
 +  "<section><h2 data-t=\"drives\"></h2><table id=\"drv\"></table><div class=\"dim\" id=\"hint\" style=\"margin-top:8px;font-size:13px\"></div></section>\n"
 +  "<section>\n"
@@ -993,13 +1024,17 @@ index 0000000..92ff56e
 +  "</main>\n"
 +  "<script>\n"
 +  "// UI texts: English default, German if the browser prefers German\n"
-+  "const L={en:{by:'Code and design by JaOWL',reset:'Reset',loading:'Loading status \342\200\246',drives:'Drives',card:'SD card',newdir:'New folder',\n"
++  "const L={en:{by:'Code and design by JaOWL',reset:'Reset',boot:'Pico update',\n"
++  "confboot:'Put the Pico into update mode (BOOTSEL)?\\nThe web interface and the keyboard stop until a new .uf2 is copied or the power is switched off and on.',\n"
++  "bootdone:'Pico is in update mode: copy the .uf2 to the drive RP2350.',loading:'Loading status \342\200\246',drives:'Drives',card:'SD card',newdir:'New folder',\n"
 +  "drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',\n"
 +  "dirempty:'Folder is empty',del:'Delete',insinto:'Insert into \342\200\246',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',\n"
 +  "dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',\n"
 +  "uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',\n"
 +  "fdd:'{0} of {1} floppy drives enabled. More: OSD \\u2192 Storage \\u2192 Drives, then Settings \\u2192 Save settings.'},\n"
-+  "de:{by:'Code und Design by JaOWL',reset:'Reset',loading:'Lade Status \342\200\246',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',\n"
++  "de:{by:'Code und Design by JaOWL',reset:'Reset',boot:'Pico-Update',\n"
++  "confboot:'Pico in den Update-Modus (BOOTSEL) schalten?\\nWeb-Oberfl\303\244che und Tastatur sind dann weg, bis eine neue .uf2 kopiert oder der Strom aus- und eingeschaltet wurde.',\n"
++  "bootdone:'Pico ist im Update-Modus: .uf2 auf das Laufwerk RP2350 kopieren.',loading:'Lade Status \342\200\246',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',\n"
 +  "drop:'Dateien hierher ziehen oder',pick:'ausw\303\244hlen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',\n"
 +  "dirempty:'Ordner ist leer',del:'L\303\266schen',insinto:'Einlegen in \342\200\246',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich l\303\266schen?',deleted:'{0} gel\303\266scht',\n"
 +  "dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zur\303\274cksetzen?',machine:'Rechner',rstdone:'Reset ausgel\303\266st',\n"
@@ -1064,6 +1099,8 @@ index 0000000..92ff56e
 +  "async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}\n"
 +  "function rm(p,n){if(confirm(T('confdel',n)))act('/api/rm?p='+E(p),T('deleted',n))}\n"
 +  "$('#mk').onclick=()=>{const n=prompt(T('dirname'));if(n)act('/api/mkdir?p='+E(join(cwd,n)),T('dirmade'))};\n"
++  "$('#boot').onclick=async()=>{if(!confirm(T('confboot')))return;\n"
++  "try{await api('/api/bootsel',{method:'POST'});busy=true;ledOff=true;msg(T('bootdone'))}catch(e){msg(e.message,1)}};\n"
 +  "$('#rst').onclick=()=>{if(confirm(T('confrst',$('#core').textContent||T('machine'))))act('/api/reset',T('rstdone'))};\n"
 +  "function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));\n"
 +  "x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg(T('uploading',i+1,n,f.name))};\n"
@@ -1098,10 +1135,10 @@ index 0000000..92ff56e
 +  "</html>\n";
 diff --git a/src/httpd_page.html b/src/httpd_page.html
 new file mode 100644
-index 0000000..196adec
+index 0000000..f453e0b
 --- /dev/null
 +++ b/src/httpd_page.html
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,154 @@
 +<!DOCTYPE html>
 +<html lang="en">
 +<head>
@@ -1134,7 +1171,7 @@ index 0000000..196adec
 +</head>
 +<body>
 +<main>
-+<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim" data-t="by"></span><span style="flex:1"></span><span class="led g" id="l0"><i></i><span></span></span><span class="led" id="l1"><i></i><span></span></span><button class="w" id="rst" data-t="reset"></button></header>
++<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim" data-t="by"></span><span style="flex:1"></span><span class="led g" id="l0"><i></i><span></span></span><span class="led" id="l1"><i></i><span></span></span><button id="boot" data-t="boot"></button><button class="w" id="rst" data-t="reset"></button></header>
 +<section><div class="st" id="st" data-t="loading"></div></section>
 +<section><h2 data-t="drives"></h2><table id="drv"></table><div class="dim" id="hint" style="margin-top:8px;font-size:13px"></div></section>
 +<section>
@@ -1147,13 +1184,17 @@ index 0000000..196adec
 +</main>
 +<script>
 +// UI texts: English default, German if the browser prefers German
-+const L={en:{by:'Code and design by JaOWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
++const L={en:{by:'Code and design by JaOWL',reset:'Reset',boot:'Pico update',
++ confboot:'Put the Pico into update mode (BOOTSEL)?\nThe web interface and the keyboard stop until a new .uf2 is copied or the power is switched off and on.',
++ bootdone:'Pico is in update mode: copy the .uf2 to the drive RP2350.',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
 + drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',
 + dirempty:'Folder is empty',del:'Delete',insinto:'Insert into …',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',
 + dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',
 + uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',
 + fdd:'{0} of {1} floppy drives enabled. More: OSD \u2192 Storage \u2192 Drives, then Settings \u2192 Save settings.'},
-+de:{by:'Code und Design by JaOWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
++de:{by:'Code und Design by JaOWL',reset:'Reset',boot:'Pico-Update',
++ confboot:'Pico in den Update-Modus (BOOTSEL) schalten?\nWeb-Oberfläche und Tastatur sind dann weg, bis eine neue .uf2 kopiert oder der Strom aus- und eingeschaltet wurde.',
++ bootdone:'Pico ist im Update-Modus: .uf2 auf das Laufwerk RP2350 kopieren.',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
 + drop:'Dateien hierher ziehen oder',pick:'auswählen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',
 + dirempty:'Ordner ist leer',del:'Löschen',insinto:'Einlegen in …',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich löschen?',deleted:'{0} gelöscht',
 + dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zurücksetzen?',machine:'Rechner',rstdone:'Reset ausgelöst',
@@ -1218,6 +1259,8 @@ index 0000000..196adec
 +async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}
 +function rm(p,n){if(confirm(T('confdel',n)))act('/api/rm?p='+E(p),T('deleted',n))}
 +$('#mk').onclick=()=>{const n=prompt(T('dirname'));if(n)act('/api/mkdir?p='+E(join(cwd,n)),T('dirmade'))};
++$('#boot').onclick=async()=>{if(!confirm(T('confboot')))return;
++ try{await api('/api/bootsel',{method:'POST'});busy=true;ledOff=true;msg(T('bootdone'))}catch(e){msg(e.message,1)}};
 +$('#rst').onclick=()=>{if(confirm(T('confrst',$('#core').textContent||T('machine'))))act('/api/reset',T('rstdone'))};
 +function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));
 + x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg(T('uploading',i+1,n,f.name))};
@@ -1372,12 +1415,12 @@ index ea04982..45d9464 100644
  void menu_run_current_image_action(void);
 diff --git a/src/mkpage.py b/src/mkpage.py
 new file mode 100644
-index 0000000..ef65b7a
+index 0000000..d910309
 --- /dev/null
 +++ b/src/mkpage.py
 @@ -0,0 +1,22 @@
 +#!/usr/bin/env python3
-+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
++# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL
 +# generates httpd_page.h from httpd_page.html (web UI as a C string)
 +import re, sys
 +src = open(sys.argv[1] if len(sys.argv) > 1 else "httpd_page.html", encoding="utf-8").read()
@@ -1523,11 +1566,11 @@ index e45a651..98134f7 100644
  #else
 diff --git a/src/rp2040/ps2kbd.c b/src/rp2040/ps2kbd.c
 new file mode 100644
-index 0000000..012fcfd
+index 0000000..c7f5216
 --- /dev/null
 +++ b/src/rp2040/ps2kbd.c
 @@ -0,0 +1,646 @@
-+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 +/*
 + * ps2kbd.c - PS/2 keyboard connected directly to the RP2040/RP2350
 + *
@@ -2175,11 +2218,11 @@ index 0000000..012fcfd
 +}
 diff --git a/src/rp2040/ps2kbd.h b/src/rp2040/ps2kbd.h
 new file mode 100644
-index 0000000..0b8b61f
+index 0000000..10e5e9b
 --- /dev/null
 +++ b/src/rp2040/ps2kbd.h
 @@ -0,0 +1,95 @@
-+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
++/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 +/*
 + * ps2kbd.h - PS/2 keyboard connected directly to the RP2040/RP2350
 + *

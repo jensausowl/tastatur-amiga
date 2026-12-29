@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 /*
  * ps2kbd.c - PS/2 keyboard connected directly to the RP2040/RP2350
  *

@@ -6,8 +6,10 @@
 #
 #  Aufruf:   bash tangflash_install.sh
 #
-#  Version 1.3.0
+#  Version 1.4.1
 #  Changelog:
+#    1.4.1  Pico wird nach dem Flashen schneller wiedergefunden
+#    1.4.0  Pico per WLAN in den BOOTSEL-Modus schalten (ab Web-Oberfläche 1.3.0)
 #    1.3.0  Neuer Reiter "Pico-Firmware": neueste .uf2 von GitHub laden und auf den Pico kopieren
 #    1.2.0  Download funktioniert auch beim GitHub-Abfragelimit (Fehler 403)
 #    1.1.1  "Code und Design by Jens aus OWL" im Programmfenster
@@ -50,9 +52,14 @@ dem Tastatur-Amiga-Release und kopiert sie auf den Pico im BOOTSEL-Modus.
 Benötigt:  python3, python3-tk, openFPGALoader
 Start:     python3 tangflash.py
 
-Version 1.3.0
+Version 1.4.1
 
 Changelog:
+  1.4.1  Pico wird nach Flashen und Kernwechsel schneller wiedergefunden: die
+         bekannte IP wird alle 2 s geprüft, erst nach 40 s das ganze Netz
+  1.4.0  Reiter "Pico-Firmware": Knopf "Pico per WLAN in BOOTSEL" (ab Web-
+         Oberfläche 1.3.0) - der Pico schaltet sich selbst in den BOOTSEL-Modus
+         und die Firmware wird danach automatisch kopiert
   1.3.0  Neuer Reiter "Pico-Firmware": neueste .uf2 von GitHub laden
          (Jensausowl/tastatur-amiga), Pico im BOOTSEL-Modus automatisch
          erkennen (RP2350 / RPI-RP2) und die Firmware draufkopieren;
@@ -91,7 +98,7 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-VERSION = "1.3.0"
+VERSION = "1.4.1"
 
 # ---------------------------------------------------------------- Pfade
 HOME = os.path.expanduser("~")
@@ -292,12 +299,35 @@ def probe_pico(ip):
     return None
 
 
-def find_pico(last_ip=None):
-    """Erst die zuletzt bekannte IP, dann das ganze /24-Netz parallel absuchen."""
+def pico_bootsel(ip):
+    """Schaltet den Pico per Web-Oberfläche in den BOOTSEL-Modus.
+    Liefert None bei Erfolg, sonst eine Fehlermeldung."""
+    req = urllib.request.Request("http://%s/api/bootsel" % ip, data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=4) as r:
+            r.read()
+        return None
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return ("Die Firmware auf dem Pico kann das noch nicht (erst ab Web-Oberfläche 1.3.0).\n"
+                    "Dieses eine Mal per Taster: BOOTSEL halten, RESET kurz drücken, loslassen.")
+        return "Der Pico meldet Fehler %d." % e.code
+    except (urllib.error.URLError, OSError) as e:
+        return "Pico unter %s nicht erreichbar:\n%s" % (ip, getattr(e, "reason", e))
+
+
+def find_pico(last_ip=None, wait=0):
+    """Erst die zuletzt bekannte IP, dann das ganze /24-Netz parallel absuchen.
+    wait > 0: die bekannte IP so lange alle 2 s prüfen (Pico startet gerade neu)."""
     if last_ip:
-        core = probe_pico(last_ip)
-        if core:
-            return last_ip, core
+        end = time.time() + wait
+        while True:
+            core = probe_pico(last_ip)
+            if core:
+                return last_ip, core
+            if time.time() >= end:
+                break
+            time.sleep(2)
     me = local_ip()
     if not me:
         return None, None
@@ -610,8 +640,14 @@ class App(tk.Tk):
         self.btn_pown.pack(side="left", padx=8)
 
         ttk.Label(f3, text="Schritt B - Pico in den BOOTSEL-Modus bringen:").pack(anchor="w", pady=(8, 0))
-        ttk.Label(f3, text="BOOTSEL-Taste am Pico gedrückt halten und den Pico per USB an diesen "
-                  "Rechner anstecken (Datenkabel!). Dann loslassen.\nDer Pico meldet sich als "
+        rb = ttk.Frame(f3)
+        rb.pack(anchor="w", pady=3)
+        self.btn_pboot = ttk.Button(rb, text="Pico per WLAN in BOOTSEL", command=self._pico_bootsel)
+        self.btn_pboot.pack(side="left")
+        ttk.Label(rb, text="  ab Web-Oberfläche 1.3.0, kopiert die Firmware danach automatisch",
+                  foreground="#555").pack(side="left")
+        ttk.Label(f3, text="Oder per Taster: BOOTSEL am Pico gedrückt halten, RESET kurz drücken "
+                  "(oder USB anstecken), dann loslassen.\nDer Pico meldet sich als "
                   "Laufwerk „RP2350“ (Pico 2 W) bzw. „RPI-RP2“ (Pico W).",
                   foreground="#555", wraplength=860, justify="left").pack(anchor="w")
         self.lbl_boot = tk.Label(f3, text="", font=("Sans", 11, "bold"), padx=10, pady=4)
@@ -624,6 +660,7 @@ class App(tk.Tk):
         ttk.Label(f3, text="Danach startet der Pico von selbst neu. Einstellungen und SD-Karte "
                   "bleiben erhalten.", foreground="#555").pack(anchor="w")
         self.boot_drive = None
+        self.auto_flash_until = 0
         self._pico_refresh()
         self.after(700, self._poll_bootsel)
 
@@ -721,6 +758,18 @@ class App(tk.Tk):
                     ok, msg = val
                     (messagebox.showinfo if ok else messagebox.showerror)(
                         "Fertig" if ok else "Fehler", msg)
+                elif kind == "pboot":
+                    if val:
+                        self.lbl_step.config(text="BOOTSEL per WLAN fehlgeschlagen.")
+                        self._pico_buttons()
+                        messagebox.showerror("Fehler", val)
+                    else:
+                        self._log("Pico startet im BOOTSEL-Modus, warte auf das Laufwerk …")
+                        self.lbl_step.config(text="Warte auf das Pico-Laufwerk …")
+                        self.lbl_pico.config(text="Pico im WLAN: im BOOTSEL-Modus", bg="#e3e7ea", fg="#333")
+                        self.btn_web.config(state="disabled")
+                        self.auto_flash_until = time.time() + 25
+                        self._pico_buttons()
                 elif kind == "research":
                     self._search_pico(delay=val)
                 elif kind == "pico":
@@ -734,6 +783,7 @@ class App(tk.Tk):
                                              bg="#2e8b3a", fg="white")
                         self.btn_web.config(state="normal")
                     else:
+                        self.pico_ip = None
                         self.lbl_pico.config(text="Pico im WLAN: nicht gefunden (Web-Oberfläche nur mit Pico 2 W)",
                                              bg="#e3e7ea", fg="#333")
                         self.btn_web.config(state="disabled")
@@ -1048,6 +1098,9 @@ class App(tk.Tk):
             return
         ok = self._pico_info() and self.boot_drive and not self.busy
         self.btn_pflash.config(state="normal" if ok else "disabled")
+        if hasattr(self, "btn_pboot"):
+            okb = self.pico_ip and not self.boot_drive and not self.busy and not self.auto_flash_until
+            self.btn_pboot.config(state="normal" if okb else "disabled")
 
     def _poll_bootsel(self):
         drives = find_bootsel_drives()
@@ -1064,8 +1117,40 @@ class App(tk.Tk):
         else:
             self.boot_drive = None
             self.lbl_boot.config(text="● Kein Pico im BOOTSEL-Modus", bg="#e3e7ea", fg="#333")
+        # nach "Pico per WLAN in BOOTSEL": sobald das Laufwerk da ist, automatisch kopieren
+        if self.auto_flash_until:
+            if self.boot_drive and not self.busy:
+                self.auto_flash_until = 0
+                self._log("Pico-Laufwerk erschienen: " + self.boot_drive)
+                self._pico_flash()
+            elif time.time() > self.auto_flash_until:
+                self.auto_flash_until = 0
+                self.lbl_step.config(text="Pico-Laufwerk nicht erschienen.")
+                messagebox.showerror("Fehler", "Der Pico ist nicht als Laufwerk erschienen.\n\n"
+                                     "Ist er per USB an diesem Rechner (über den Hub bzw. ein Datenkabel)?\n"
+                                     "Wird das Laufwerk vielleicht nicht automatisch eingebunden?")
         self._pico_buttons()
         self.after(1000, self._poll_bootsel)
+
+    def _pico_bootsel(self):
+        ip = self.pico_ip
+        if not ip:
+            return
+        if not self._pico_info():
+            messagebox.showinfo("Erst Firmware besorgen", "Bitte zuerst Schritt A ausführen.")
+            return
+        if not messagebox.askyesno("Pico in BOOTSEL", "Den Pico (%s) jetzt in den BOOTSEL-Modus schalten?\n\n"
+                                   "Die Firmware wird danach automatisch kopiert. Der Pico muss per "
+                                   "USB an diesem Rechner hängen." % ip):
+            return
+        self.btn_pboot.config(state="disabled")
+        self.lbl_step.config(text="Schalte den Pico in den BOOTSEL-Modus …")
+        self._log("Sende BOOTSEL-Befehl an %s" % ip)
+
+        def worker():
+            err = pico_bootsel(ip)
+            self.q.put(("pboot", err))
+        threading.Thread(target=worker, daemon=True).start()
 
     def _pico_download(self):
         self._start(self._pico_download_worker, self._pt())
@@ -1177,8 +1262,10 @@ class App(tk.Tk):
 
         def work():
             if delay:
-                time.sleep(delay)
-            self.q.put(("pico", find_pico(last)))
+                time.sleep(4)            # Pico ist noch nicht im WLAN
+                self.q.put(("pico", find_pico(last, wait=40)))
+            else:
+                self.q.put(("pico", find_pico(last)))
         threading.Thread(target=work, daemon=True).start()
 
     def _fix_dialog(self):

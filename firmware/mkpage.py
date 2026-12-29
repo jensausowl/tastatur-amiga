@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL
+# SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL
 # generates httpd_page.h from httpd_page.html (web UI as a C string)
 import re, sys
 src = open(sys.argv[1] if len(sys.argv) > 1 else "httpd_page.html", encoding="utf-8").read()

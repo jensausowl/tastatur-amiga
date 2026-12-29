@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 /*
  * httpd.h - small web server for the FPGA-Companion (port 80)
  *

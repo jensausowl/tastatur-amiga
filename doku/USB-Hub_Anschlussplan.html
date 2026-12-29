@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anschlussplan USB-Hub – Tastatur-Amiga</title>
+<style>
+:root{--bg:#f4f5f2;--p:#fff;--t:#1c2321;--m:#5f6b66;--l:#d5dbd7;--a:#1f6f4a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
+main{max-width:1060px;margin:0 auto;padding:24px 18px 40px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:17px;margin:28px 0 8px}
+.sub{color:var(--m);margin:0 0 18px}
+.card{background:var(--p);border:1px solid var(--l);border-radius:10px;padding:16px}
+svg{width:100%;height:auto;display:block}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--l);vertical-align:top}
+th{color:var(--m);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+td.n{font-weight:700;white-space:nowrap}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px;border:1px solid #0003}
+.note{border-left:4px solid var(--a);background:#eef5f0;padding:10px 14px;border-radius:6px;margin:10px 0}
+.warn{border-left-color:#c0392b;background:#fbeeec}
+ul{margin:6px 0;padding-left:20px}
+input[type=checkbox]{transform:scale(1.2)}
+.foot{color:var(--m);font-size:13px;margin-top:26px}
+@media print{body{background:#fff}.card{border-color:#999}}
+</style>
+</head>
+<body>
+<main>
+<h1>Anschlussplan USB-Hub</h1>
+<p class="sub">Tang Nano 20K und Pico über <b>ein</b> USB-Kabel flashen · Hub-Modul FE1.1s („FE11SX4 – 1 To 4 Port“) · Ergänzung zum <a href="Verdrahtungsplan_interaktiv.html">Verdrahtungsplan</a></p>
+
+<div class="card">
+<svg viewBox="0 0 1000 780" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,Segoe UI,sans-serif">
+  <defs>
+    <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5f6b66"/></marker>
+  </defs>
+
+  <!-- Gehäusewand -->
+  <rect x="118" y="20" width="864" height="745" rx="14" fill="none" stroke="#9aa5a0" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="132" y="44" font-size="13" fill="#5f6b66">Tastaturgehäuse (innen)</text>
+
+  <!-- PC / Netzteil -->
+  <rect x="10" y="168" width="92" height="96" rx="8" fill="#eef1ef" stroke="#7d8984"/>
+  <text x="56" y="204" font-size="14" font-weight="700" text-anchor="middle">PC</text>
+  <text x="56" y="222" font-size="12" text-anchor="middle" fill="#5f6b66">oder</text>
+  <text x="56" y="240" font-size="12" text-anchor="middle">Netzteil</text>
+  <text x="56" y="255" font-size="11" text-anchor="middle" fill="#5f6b66">5 V / 2 A</text>
+  <line x1="102" y1="216" x2="146" y2="216" stroke="#5f6b66" stroke-width="3" marker-end="url(#ar)"/>
+
+  <!-- USB-C Buchse außen -->
+  <rect x="150" y="150" width="120" height="132" rx="8" fill="#fff" stroke="#2c3a35" stroke-width="2"/>
+  <text x="210" y="172" font-size="13" font-weight="700" text-anchor="middle">USB-C-Buchse</text>
+  <text x="210" y="187" font-size="11" text-anchor="middle" fill="#5f6b66">in der Gehäusewand</text>
+  <g font-size="12">
+    <text x="262" y="210" text-anchor="end">VBUS</text>
+    <text x="262" y="230" text-anchor="end">D−</text>
+    <text x="262" y="250" text-anchor="end">D+</text>
+    <text x="262" y="270" text-anchor="end">GND</text>
+  </g>
+
+  <!-- Hub -->
+  <rect x="380" y="120" width="230" height="290" rx="10" fill="#e3f1e6" stroke="#1f6f4a" stroke-width="2"/>
+  <text x="495" y="146" font-size="15" font-weight="700" text-anchor="middle">USB-Hub FE1.1s</text>
+  <text x="495" y="163" font-size="11" text-anchor="middle" fill="#3f5c4c">FE11SX4 – 1 To 4 Port</text>
+  <g font-size="12">
+    <text x="392" y="196" font-weight="700">USB_N (Eingang)</text>
+    <text x="392" y="214">5V</text><text x="392" y="234">D−</text><text x="392" y="254">D+</text><text x="392" y="274">GND</text>
+    <text x="598" y="196" text-anchor="end" font-weight="700">USB1</text>
+    <text x="598" y="214" text-anchor="end">5V · D− · D+ · GND</text>
+    <text x="598" y="290" text-anchor="end" font-weight="700">USB2</text>
+    <text x="598" y="308" text-anchor="end">5V · D− · D+ · GND</text>
+    <text x="598" y="370" text-anchor="end" fill="#5f6b66">USB3, USB4: frei</text>
+    <text x="598" y="388" text-anchor="end" fill="#5f6b66">5Vin: nicht belegt</text>
+  </g>
+
+  <!-- Leitungen Buchse -> Hub (H1-H4) -->
+  <g stroke-width="3" fill="none">
+    <line x1="270" y1="206" x2="380" y2="210" stroke="#d33c3c"/>
+    <line x1="270" y1="226" x2="380" y2="230" stroke="#c9ced0"/>
+    <line x1="270" y1="246" x2="380" y2="250" stroke="#2e9e4f"/>
+    <line x1="270" y1="266" x2="380" y2="270" stroke="#222"/>
+  </g>
+  <text x="325" y="196" font-size="12" font-weight="700" text-anchor="middle" fill="#1f6f4a">H1–H4</text>
+
+  <!-- USB1 -> Tang -->
+  <path d="M610,210 C660,210 660,110 720,110" stroke="#2c3a35" stroke-width="5" fill="none"/>
+  <text x="616" y="84" font-size="12" font-weight="700" fill="#1f6f4a">H5–H8</text>
+  <text x="616" y="99" font-size="11" fill="#5f6b66">USB-C-Kabel, kurz</text>
+  <rect x="720" y="62" width="240" height="110" rx="8" fill="#2f3438" stroke="#111"/>
+  <text x="840" y="96" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">Tang Nano 20K</text>
+  <text x="840" y="116" font-size="12" fill="#cfd6d2" text-anchor="middle">USB-C (Strom + Flashen)</text>
+  <text x="840" y="138" font-size="11" fill="#cfd6d2" text-anchor="middle">TangFlash · openFPGALoader</text>
+  <rect x="712" y="98" width="14" height="26" rx="3" fill="#aab2ae"/>
+
+  <!-- USB2 -> Pico -->
+  <path d="M610,304 C670,304 670,300 720,300" stroke="#2c3a35" stroke-width="5" fill="none"/>
+  <text x="618" y="292" font-size="12" font-weight="700" fill="#1f6f4a">H9–H12</text>
+  <text x="618" y="326" font-size="11" fill="#5f6b66">Micro-USB-</text>
+  <text x="618" y="340" font-size="11" fill="#5f6b66">Kabel, kurz</text>
+  <rect x="720" y="250" width="240" height="110" rx="8" fill="#1d6b3a" stroke="#0e3d20"/>
+  <text x="840" y="284" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">Raspberry Pi Pico 2 W</text>
+  <text x="840" y="304" font-size="12" fill="#d5eadb" text-anchor="middle">Micro-USB (BOOTSEL-Laufwerk)</text>
+  <text x="840" y="326" font-size="11" fill="#d5eadb" text-anchor="middle">BOOTSEL-Taster · Pin 30 = RUN</text>
+  <rect x="712" y="290" width="14" height="22" rx="3" fill="#aab2ae"/>
+
+  <!-- Taster -->
+  <g>
+    <rect x="720" y="420" width="110" height="64" rx="8" fill="#fff" stroke="#2c3a35"/>
+    <text x="775" y="446" font-size="13" font-weight="700" text-anchor="middle">BOOTSEL</text>
+    <text x="775" y="464" font-size="11" text-anchor="middle" fill="#5f6b66">Taster T1</text>
+    <rect x="850" y="420" width="110" height="64" rx="8" fill="#fff" stroke="#2c3a35"/>
+    <text x="905" y="446" font-size="13" font-weight="700" text-anchor="middle">RESET</text>
+    <text x="905" y="464" font-size="11" text-anchor="middle" fill="#5f6b66">Taster T2</text>
+    <path d="M790,360 L790,420" stroke="#e08a00" stroke-width="3"/>
+    <path d="M900,360 L900,420" stroke="#8e44ad" stroke-width="3"/>
+    <text x="796" y="396" font-size="11" fill="#b36b00">BOOTSEL-Pad</text>
+    <text x="906" y="396" font-size="11" fill="#6c3483">RUN</text>
+    <path d="M775,484 L775,512 L905,512 L905,484 M840,512 L840,620" stroke="#222" stroke-width="3" fill="none"/>
+    <text x="846" y="545" font-size="11">T1/T2 → GND-Stern</text>
+    <text x="845" y="412" font-size="11" text-anchor="middle" fill="#5f6b66">in Gehäusewand</text>
+  </g>
+
+  <!-- Hinweis bestehende Verdrahtung -->
+  <rect x="390" y="424" width="220" height="118" rx="8" fill="#fff8e6" stroke="#d9a400"/>
+  <text x="402" y="447" font-size="13" font-weight="700">Bleibt unverändert:</text>
+  <text x="402" y="469" font-size="12">• USB-A-Maus: D− GP3, D+ GP2</text>
+  <text x="402" y="487" font-size="12">• SPI, Joysticks, PS/2, LEDs</text>
+  <text x="402" y="505" font-size="12">• Tang GND am GND-Stern</text>
+  <text x="402" y="523" font-size="12" fill="#b02a2a">• W7 (Tang 5V → Stern) entfällt</text>
+  <!-- Sternpunkte: Einspeisung direkt von der USB-C-Buchse -->
+  <g fill="#222"><circle cx="300" cy="207" r="4.5" fill="#d33c3c"/><circle cx="330" cy="267" r="4.5"/></g>
+  <line x1="300" y1="207" x2="300" y2="690" stroke="#d33c3c" stroke-width="5"/>
+  <path d="M330,267 L330,620" stroke="#222" stroke-width="5" fill="none"/>
+  <text x="292" y="330" font-size="12" font-weight="700" fill="#b02a2a" text-anchor="end">H13</text>
+  <text x="292" y="345" font-size="11" fill="#5f6b66" text-anchor="end">VBUS → 5V-Stern</text>
+  <text x="338" y="330" font-size="12" font-weight="700">H14</text>
+  <text x="338" y="345" font-size="11" fill="#5f6b66">GND</text>
+  <text x="150" y="612" font-size="13" font-weight="700">Sternpunkte</text>
+  <text x="150" y="628" font-size="11" fill="#5f6b66">0,5 mm² Litze</text>
+  <!-- GND-Stern -->
+  <line x1="330" y1="620" x2="940" y2="620" stroke="#222" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="962" cy="620" r="14" fill="#222"/><text x="962" y="626" font-size="18" font-weight="700" fill="#fff" text-anchor="middle">−</text>
+  <text x="340" y="645" font-size="12" font-weight="700">GND-Stern</text>
+  <g stroke="#222" stroke-width="3"><line x1="440" y1="596" x2="440" y2="620"/><line x1="580" y1="596" x2="580" y2="620"/><line x1="710" y1="596" x2="710" y2="620"/></g>
+  <g font-size="11" text-anchor="middle"><text x="440" y="590">Tang GND</text><text x="580" y="590">Pico GND (Pin 38)</text><text x="710" y="590">Maus GND (W23)</text></g>
+  <g fill="#222"><circle cx="330" cy="620" r="5"/><circle cx="440" cy="620" r="4.5"/><circle cx="580" cy="620" r="4.5"/><circle cx="710" cy="620" r="4.5"/><circle cx="840" cy="620" r="4.5"/></g>
+  <!-- 5V-Stern -->
+  <line x1="300" y1="690" x2="940" y2="690" stroke="#d33c3c" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="962" cy="690" r="14" fill="#d33c3c"/><text x="962" y="697" font-size="18" font-weight="700" fill="#fff" text-anchor="middle">+</text>
+  <text x="310" y="676" font-size="12" font-weight="700" fill="#b02a2a">5V-Stern</text>
+  <g stroke="#d33c3c" stroke-width="3" fill="none">
+    <line x1="480" y1="690" x2="480" y2="700"/><line x1="480" y1="716" x2="480" y2="722"/>
+    <line x1="720" y1="690" x2="720" y2="722"/>
+  </g>
+  <path d="M472,700 h16 l-8,12 z" fill="#d33c3c"/><line x1="471" y1="714" x2="489" y2="714" stroke="#d33c3c" stroke-width="3"/>
+  <g fill="#d33c3c"><circle cx="300" cy="690" r="5"/><circle cx="480" cy="690" r="4.5"/><circle cx="720" cy="690" r="4.5"/></g>
+  <g font-size="11" text-anchor="middle">
+    <text x="480" y="738" font-weight="700">1N5819 → Pico VSYS Pin 39 (W9)</text><text x="480" y="752" fill="#5f6b66">Kathode (Ring) zum Pico</text>
+    <text x="720" y="738" font-weight="700">Maus VBUS (W20)</text>
+  </g>
+</svg>
+</div>
+
+<h2>Drahtliste</h2>
+<div class="card">
+<table>
+<thead><tr><th></th><th>Nr</th><th>Ader</th><th>Von</th><th>Nach</th><th>Hinweis</th></tr></thead>
+<tbody>
+<tr><td><input type="checkbox"></td><td class="n">H1</td><td><span class="dot" style="background:#d33c3c"></span>5V</td><td>USB-C-Buchse VBUS</td><td>Hub USB_N · 5V</td><td></td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H2</td><td><span class="dot" style="background:#f2f2f2"></span>D−</td><td>USB-C-Buchse D−</td><td>Hub USB_N · D−</td><td rowspan="2">H2 und H3 verdrillen, kurz halten</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H3</td><td><span class="dot" style="background:#2e9e4f"></span>D+</td><td>USB-C-Buchse D+</td><td>Hub USB_N · D+</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H4</td><td><span class="dot" style="background:#222"></span>GND</td><td>USB-C-Buchse GND</td><td>Hub USB_N · GND</td><td></td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H13</td><td><span class="dot" style="background:#d33c3c"></span>+5V</td><td>USB-C-Buchse VBUS</td><td>5V-Stern (+)</td><td>0,5 mm², zweiter Draht am VBUS-Pad</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H14</td><td><span class="dot" style="background:#222"></span>GND</td><td>USB-C-Buchse GND</td><td>GND-Stern (−)</td><td>0,5 mm², zweiter Draht am GND-Pad</td></tr>
+<tr><td><input type="checkbox"></td><td class="n" style="color:#c0392b">W7</td><td><span class="dot" style="background:#d33c3c"></span>+5V</td><td>Tang 5V-Pin</td><td>5V-Stern</td><td style="color:#c0392b"><b>entfernen</b> – Stern wird jetzt über H13 versorgt</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H5</td><td><span class="dot" style="background:#d33c3c"></span>5V</td><td>Hub USB1 · 5V</td><td rowspan="4">USB-C-Kabel → Tang Nano 20K (USB-C)</td><td rowspan="4">Kabel abschneiden, Adern an USB1 löten. Farben vorher durchpiepsen.</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H6</td><td><span class="dot" style="background:#f2f2f2"></span>D−</td><td>Hub USB1 · D−</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H7</td><td><span class="dot" style="background:#2e9e4f"></span>D+</td><td>Hub USB1 · D+</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H8</td><td><span class="dot" style="background:#222"></span>GND</td><td>Hub USB1 · GND</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H9</td><td><span class="dot" style="background:#d33c3c"></span>5V</td><td>Hub USB2 · 5V</td><td rowspan="4">Micro-USB-Kabel → Pico (Micro-USB)</td><td rowspan="4">Kabel abschneiden, Adern an USB2 löten. Farben vorher durchpiepsen.</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H10</td><td><span class="dot" style="background:#f2f2f2"></span>D−</td><td>Hub USB2 · D−</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H11</td><td><span class="dot" style="background:#2e9e4f"></span>D+</td><td>Hub USB2 · D+</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">H12</td><td><span class="dot" style="background:#222"></span>GND</td><td>Hub USB2 · GND</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">T1</td><td><span class="dot" style="background:#e08a00"></span>BOOTSEL</td><td>Pico BOOTSEL-Taster, Pad ohne GND (Oberseite)</td><td>Taster T1 → GND-Stern</td><td>Pad mit Durchgangsprüfer suchen: das Pad <b>ohne</b> Durchgang zu GND (Pin 38). Dünner Draht, z. B. Kupferlackdraht.</td></tr>
+<tr><td><input type="checkbox"></td><td class="n">T2</td><td><span class="dot" style="background:#8e44ad"></span>RESET</td><td>Pico Pin 30 · RUN</td><td>Taster T2 → GND-Stern</td><td>kurz drücken = Neustart</td></tr>
+<tr><td colspan="6" style="color:#5f6b66;font-size:12px;padding-top:14px">BESTEHEND – Sternpunkte, nur zur Übersicht</td></tr>
+<tr style="color:#5f6b66"><td></td><td class="n">W9</td><td><span class="dot" style="background:#d33c3c"></span>+5V</td><td>5V-Stern</td><td>1N5819 → Pico VSYS Pin 39</td><td>Ring der Diode zum Pico</td></tr>
+<tr style="color:#5f6b66"><td></td><td class="n">W20</td><td><span class="dot" style="background:#d33c3c"></span>+5V</td><td>5V-Stern</td><td>USB-A Maus VBUS</td><td></td></tr>
+<tr style="color:#5f6b66"><td></td><td class="n">W23</td><td><span class="dot" style="background:#222"></span>GND</td><td>USB-A Maus GND</td><td>GND-Stern</td><td>Tang GND und Pico GND liegen ebenfalls am GND-Stern</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Teile</h2>
+<div class="card">
+<ul>
+<li>USB-2.0-Hub-Modul mit FE1.1s, Lötpads („FE11SX4 – 1 To 4 Port“, ca. 3 × 1,8 cm)</li>
+<li>USB-C-Buchse als Breakout-Platine <b>mit 5,1-kΩ-Widerständen an CC1/CC2</b></li>
+<li>kurzes USB-C-Kabel (für den Tang) und kurzes Micro-USB-Kabel (für den Pico) zum Abschneiden</li>
+<li>2 Taster (Schließer) für die Gehäusewand</li>
+<li>etwas Litze 0,5 mm² rot/schwarz für H13 und H14</li>
+</ul>
+<div class="note warn"><b>CC-Widerstände:</b> Ohne 5,1 kΩ an CC1 und CC2 liefern USB-C-Netzteile und Kabel von C auf C keinen Strom. Bei vielen Breakout-Platinen sind sie schon drauf, beschriftet z. B. „5.1k“.</div>
+</div>
+
+<h2>So wird geflasht</h2>
+<div class="card">
+<ul>
+<li><b>Kern oder ROMs:</b> Kabel vom PC an die Außenbuchse, TangFlash Reiter 1 oder 2. Der Tang wird über den Hub gefunden.</li>
+<li><b>Pico-Firmware:</b> T1 (BOOTSEL) gedrückt halten, T2 (RESET) kurz drücken, T1 loslassen. Der Pico erscheint als Laufwerk „RP2350“. Dann TangFlash Reiter 3.</li>
+<li><b>Im Alltag:</b> USB-Netzteil an die Außenbuchse. Alles läuft wie bisher.</li>
+</ul>
+<div class="note"><b>Erst lose testen:</b> Hub mit beiden Kabeln auf dem Tisch an den PC hängen und beides einmal flashen. Erst danach einbauen.</div>
+<div class="note"><b>Strom vom PC:</b> Ein USB-2.0-Anschluss liefert 500 mA. Das reicht zum Flashen. Für den Betrieb mit Tastatur und Maus das Netzteil verwenden.</div>
+</div>
+
+<p class="foot">Tastatur-Amiga · Code und Design by JaOWL · Apache-2.0</p>
+</main>
+</body>
+</html>

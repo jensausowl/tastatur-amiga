@@ -55,6 +55,8 @@ German depending on the browser language.
 
 - shows IP, firmware, uptime and all drives of the current core
 - insert and eject disk images, core reset
+- "Pico update" button: reboots the Pico into BOOTSEL mode (USB drive for
+  a new .uf2), no need to press the BOOTSEL button (`POST /api/bootsel`)
 - browse the SD card, upload (drag & drop), download, delete, create folders
 - inserted images are protected against overwriting/deleting
 
@@ -67,4 +69,4 @@ port 80 to the internet.
 
 Needs the RAM of a Pico 2 W; with the Pico W the firmware does not fit.
 
-Code and design by Jens aus OWL - Apache License 2.0
+Code and design by JaOWL - Apache License 2.0

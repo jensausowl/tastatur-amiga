@@ -492,7 +492,7 @@ a { color:var(--accent); }
 <text class="starl" x="1080" y="198" text-anchor="middle" >GND</text>
 <text class="stars" x="1080" y="216" text-anchor="middle" >Stern</text>
 </svg></div>
-    <figcaption>Strom kommt nur über die USB-C-Buchse des Tang (Netzteil 5 V / 2 A). Von dessen 5V-Pin (W7) geht ein Draht zum 5V-Stern, von dort weiter zu allen Verbrauchern. Für W7 und W8 nimmst du etwas dickere Litze (AWG 24), für alles andere reicht AWG 26–28. W6 (SPI-Masse) läuft zusätzlich direkt von Tang R2 zu Pico Pin 23.</figcaption>
+    <figcaption>Strom kommt nur über die USB-C-Buchse des Tang (Netzteil 5 V / 2 A). Von dessen 5V-Pin (W7) geht ein Draht zum 5V-Stern, von dort weiter zu allen Verbrauchern. Für W7 und W8 nimmst du etwas dickere Litze (AWG 24), für alles andere reicht AWG 26–28. W6 (SPI-Masse) läuft zusätzlich direkt von Tang R2 zu Pico Pin 23.<br><b>Optional mit USB-Hub</b> (Tang und Pico über eine Buchse flashen): Dann speist die neue USB-C-Buchse den Stern direkt, und W7 entfällt. Siehe <a href="USB-Hub_Anschlussplan.html">USB-Hub-Anschlussplan</a>.</figcaption>
   </figure>
   <p class="note"><b>Diode W9:</b> Die 1N5819 (Schottky, alternativ 1N5817 oder 1N4007) hat einen Ring an einer Seite. Der Ring zeigt zum Pico (VSYS). Dann darf der Pico auch per Micro-USB am PC hängen, während das System läuft.</p>
 </section>
@@ -981,6 +981,7 @@ a { color:var(--accent); }
 
 <footer>
   <p>Tang-Pinout nach dem offiziellen Sipeed-Pinout-Diagramm (tang_nano_20k_pinlabel.png), FPGA-Pins aus NanoMig nanomig_tang_nano20k.cst und top.sv, Pico-Belegung aus FPGA-Companion src/rp2040. Stand 17.11.2026.</p>
+  <p>Version 2.3: Hinweis auf den optionalen USB-Hub (W7 entfällt dann). Code und Design by JaOWL.</p>
   <p>Version 2.2: Tastatur-LEDs (W24, W25) für Firmware ps2kbd 1.1. Version 2.1: DB9-Joystickports als Plan 3 mit Drähten J1–J14, Diode jetzt 1N5819. Version 2.0: physische Pin-Positionen (L/R), Drahtnummern W1–W23, Stromverteilung als Stern, Lötliste zum Abhaken.</p>
 </footer>
 </main>

@@ -1,11 +1,11 @@
-/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 Jens aus OWL */
+/* SPDX-License-Identifier: Apache-2.0 | Copyright 2026 JaOWL */
 /*
  * httpd.c - small web server for the FPGA-Companion (port 80)
  *
  * Only built with ENABLE_HTTPD (cmake -DHTTPD=ON). Needs the RAM of a
  * Pico 2 W; on the Pico W the firmware does not fit with it.
  *
- * Version 1.2.1
+ * Version 1.3.0
  *
  * API:
  *   GET  /                     web interface (embedded, English/German)
@@ -19,6 +19,8 @@
  *   POST /api/ej?i=N           eject drive N
  *   POST /api/reset            core reset ("reset" action of the core config)
  *   GET  /api/led              LED inputs GP8/GP9 as {"l":bits}, -1 = not built in
+ *   POST /api/bootsel          reboot the Pico into BOOTSEL (USB drive for a
+ *                              new .uf2), after the reply has been sent
  *
  * Design:
  *   - one FreeRTOS task, connections are handled one after another
@@ -29,6 +31,8 @@
  *   - no login: meant for the home network only, do not expose port 80
  *
  * Changelog:
+ *   1.3.0  POST /api/bootsel and a button in the page: puts the Pico into
+ *          BOOTSEL mode without pressing the BOOTSEL button
  *   1.2.1  Name in the page header: "JaOWL"; NanoMig: only the HDD light is
  *          shown (the power LED pin only reflects the audio filter)
  *   1.2.0  LED display in the browser (e.g. 1541 activity of the C64/C16/VIC-20
@@ -264,9 +268,13 @@ static void out_json_str(out_t *o, const char *s)
 #include "menu.h"
 #include "version.h"
 #include "httpd.h"
+#if __has_include("pico/bootrom.h")
+#include "pico/bootrom.h"
+#define HTTPD_HAS_BOOTSEL 1
+#endif
 
 
-#define HTTPD_VERSION "1.2.1"
+#define HTTPD_VERSION "1.3.0"
 #ifdef ENABLE_PS2_KBD
 #include "rp2040/ps2kbd.h"
 #endif
@@ -734,6 +742,20 @@ static void h_reset(int fd)
   send_ok_json(fd);
 }
 
+// BOOTSEL: only a flag here; the reboot happens in httpd_thread() after the
+// reply has been sent and the socket is closed
+static volatile bool s_bootsel;
+static void h_bootsel(int fd)
+{
+#ifdef HTTPD_HAS_BOOTSEL
+  s_bootsel = true;
+  debugf("HTTP: BOOTSEL requested");
+  send_ok_json(fd);
+#else
+  send_text(fd, 501, "BOOTSEL not supported");
+#endif
+}
+
 /* ---- handle one connection ----------------------------------------- */
 static void handle(int fd)
 {
@@ -787,6 +809,7 @@ static void handle(int fd)
   else if (post && !strcmp(api, "ins"))      h_ins(fd, query, rel);
   else if (post && !strcmp(api, "ej"))       h_ej(fd, query);
   else if (post && !strcmp(api, "reset"))    h_reset(fd);
+  else if (post && !strcmp(api, "bootsel"))  h_bootsel(fd);
   else send_text(fd, 404, "Unknown function");
 }
 
@@ -829,6 +852,12 @@ static void httpd_thread(void *arg)
     if (s_xbuf) vPortFree(s_xbuf);
     s_req = NULL; s_xbuf = NULL;
     sock_close(fd);
+#ifdef HTTPD_HAS_BOOTSEL
+    if (s_bootsel) {
+      vTaskDelay(pdMS_TO_TICKS(300));       // let lwIP send the last packets
+      reset_usb_boot(0, 0);                 // does not return
+    }
+#endif
   }
 }
 

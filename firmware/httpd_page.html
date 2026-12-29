@@ -30,7 +30,7 @@ progress{width:100%;height:8px}
 </head>
 <body>
 <main>
-<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim" data-t="by"></span><span style="flex:1"></span><span class="led g" id="l0"><i></i><span></span></span><span class="led" id="l1"><i></i><span></span></span><button class="w" id="rst" data-t="reset"></button></header>
+<header class="bar"><h1 id="core">FPGA-Companion</h1><span class="dim" data-t="by"></span><span style="flex:1"></span><span class="led g" id="l0"><i></i><span></span></span><span class="led" id="l1"><i></i><span></span></span><button id="boot" data-t="boot"></button><button class="w" id="rst" data-t="reset"></button></header>
 <section><div class="st" id="st" data-t="loading"></div></section>
 <section><h2 data-t="drives"></h2><table id="drv"></table><div class="dim" id="hint" style="margin-top:8px;font-size:13px"></div></section>
 <section>
@@ -43,13 +43,17 @@ progress{width:100%;height:8px}
 </main>
 <script>
 // UI texts: English default, German if the browser prefers German
-const L={en:{by:'Code and design by JaOWL',reset:'Reset',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
+const L={en:{by:'Code and design by JaOWL',reset:'Reset',boot:'Pico update',
+ confboot:'Put the Pico into update mode (BOOTSEL)?\nThe web interface and the keyboard stop until a new .uf2 is copied or the power is switched off and on.',
+ bootdone:'Pico is in update mode: copy the .uf2 to the drive RP2350.',loading:'Loading status …',drives:'Drives',card:'SD card',newdir:'New folder',
  drop:'Drop files here or',pick:'choose',uptime:'Uptime',heap:'Free memory',floppy:'Floppy',power:'Power',hdd:'HDD',off:'  (drive disabled)',empty:'empty',eject:'Eject',ejected:'{0} ejected',
  dirempty:'Folder is empty',del:'Delete',insinto:'Insert into …',inserted:'{0} inserted',dl:'Download',confdel:'Really delete {0}?',deleted:'{0} deleted',
  dirname:'Name of the new folder:',dirmade:'Folder created',confrst:'Reset {0} now?',machine:'the machine',rstdone:'Reset triggered',
  uploading:'Uploading ({0}/{1}): {2}',uploaded:'{0} file(s) uploaded',err:'Error {0}',lost:'Connection lost',
  fdd:'{0} of {1} floppy drives enabled. More: OSD \u2192 Storage \u2192 Drives, then Settings \u2192 Save settings.'},
-de:{by:'Code und Design by JaOWL',reset:'Reset',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
+de:{by:'Code und Design by JaOWL',reset:'Reset',boot:'Pico-Update',
+ confboot:'Pico in den Update-Modus (BOOTSEL) schalten?\nWeb-Oberfläche und Tastatur sind dann weg, bis eine neue .uf2 kopiert oder der Strom aus- und eingeschaltet wurde.',
+ bootdone:'Pico ist im Update-Modus: .uf2 auf das Laufwerk RP2350 kopieren.',loading:'Lade Status …',drives:'Laufwerke',card:'SD-Karte',newdir:'Neuer Ordner',
  drop:'Dateien hierher ziehen oder',pick:'auswählen',uptime:'Laufzeit',heap:'Freier Speicher',floppy:'Floppy',power:'Power',hdd:'Festplatte',off:'  (Laufwerk aus)',empty:'leer',eject:'Auswerfen',ejected:'{0} ausgeworfen',
  dirempty:'Ordner ist leer',del:'Löschen',insinto:'Einlegen in …',inserted:'{0} eingelegt',dl:'Laden',confdel:'{0} wirklich löschen?',deleted:'{0} gelöscht',
  dirname:'Name des neuen Ordners:',dirmade:'Ordner angelegt',confrst:'{0} jetzt zurücksetzen?',machine:'Rechner',rstdone:'Reset ausgelöst',
@@ -114,6 +118,8 @@ async function ls(p){
 async function act(u,ok){try{await api(u,{method:'POST'});msg(ok);await status();await ls(cwd)}catch(e){msg(e.message,1)}}
 function rm(p,n){if(confirm(T('confdel',n)))act('/api/rm?p='+E(p),T('deleted',n))}
 $('#mk').onclick=()=>{const n=prompt(T('dirname'));if(n)act('/api/mkdir?p='+E(join(cwd,n)),T('dirmade'))};
+$('#boot').onclick=async()=>{if(!confirm(T('confboot')))return;
+ try{await api('/api/bootsel',{method:'POST'});busy=true;ledOff=true;msg(T('bootdone'))}catch(e){msg(e.message,1)}};
 $('#rst').onclick=()=>{if(confirm(T('confrst',$('#core').textContent||T('machine'))))act('/api/reset',T('rstdone'))};
 function put(f,i,n){return new Promise((ok,no)=>{const x=new XMLHttpRequest();x.open('PUT','/api/up?p='+E(join(cwd,f.name)));
  x.upload.onprogress=e=>{$('#pg').value=e.lengthComputable?e.loaded/e.total:0;msg(T('uploading',i+1,n,f.name))};
