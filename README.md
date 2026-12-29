@@ -9,7 +9,8 @@
 > **web interface** (upload/insert/eject disk images from the browser, English/German UI) to the FPGA-Companion, plus
 > **TangFlash**, a Linux GUI to switch cores (Amiga, Atari ST, C64, VIC-20, C16/Plus4, Atari 2600). The PS/2 driver is part of
 > the official FPGA-Companion since December 2026 ([PR #258](https://github.com/MiSTle-Dev/FPGA-Companion/pull/258),
-> `-DPS2_KBD=ON`). Documentation is in German.
+> `-DPS2_KBD=ON`). Since 1.3.0 the Pico can be switched to BOOTSEL mode over WiFi (no button needed), TangFlash
+> checks for updates itself, and an optional internal USB hub lets one cable flash both boards. Documentation is in German.
 
 ---
 
@@ -52,6 +53,19 @@ Es flasht Kerne und ROMs und spielt auch diese Pico-Firmware auf.
 Ein Datenkabel nehmen, kein reines Ladekabel.
 Ab Web-Oberfläche 1.3.0 geht es auch ohne Taste: Knopf **„Pico-Update“** in der Web-Oberfläche oder
 **„Pico per WLAN in BOOTSEL“** in TangFlash (siehe unten).
+
+### Neu in 1.3
+
+| Version | Neu |
+|---|---|
+| **1.3.1** | TangFlash 1.5.0 sucht beim Start selbst nach Updates, installiert neue Versionen per Klick, meldet neuere Pico-Firmware und warnt vor einer älteren `.uf2` |
+| **1.3.0** | Web-Oberfläche 1.3.0 mit Knopf „Pico-Update“ (BOOTSEL ohne Taster), TangFlash „Pico per WLAN in BOOTSEL“, optionaler USB-Hub, PDF mit Nachtrag |
+
+**Wer schon eine ältere Version hat:**
+1. TangFlash aktualisieren: `bash tangflash_install.sh` aus dem neuesten Release. Ab 1.5.0 geht das künftig von selbst.
+2. Pico-Firmware **einmal per BOOTSEL-Taster** auf 1.3.0 bringen (TangFlash Reiter 3). Die alte Firmware kennt den WLAN-Befehl noch nicht.
+   Ab dann geht jedes weitere Pico-Update per WLAN.
+3. Der USB-Hub ist freiwillig. An der bisherigen Verdrahtung muss nichts geändert werden.
 
 ---
 
